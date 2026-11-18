@@ -71,6 +71,8 @@ interface NextAction {
         <div class="ws-header-actions">
           <a class="p-button p-button-outlined" [routerLink]="['/projects', projectName, 'requirements']"
              data-testid="workspace-requirements">Requirements</a>
+          <a class="p-button p-button-outlined" [routerLink]="['/projects', projectName, 'ideas']"
+             data-testid="workspace-ideas">Ideas</a>
           @if (canEditProject()) {
             <a class="p-button p-button-outlined" [routerLink]="['/projects', projectName, 'ideas', 'new']"
                data-testid="workspace-submit-idea">Submit idea</a>

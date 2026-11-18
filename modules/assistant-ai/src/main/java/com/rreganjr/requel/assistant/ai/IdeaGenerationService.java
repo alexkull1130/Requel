@@ -267,6 +267,22 @@ public class IdeaGenerationService {
 		return ideas.findById(ideaId).map(this::view);
 	}
 
+	/** The idea without its drafts (status, error, retryable), or empty when there is no such idea. */
+	public Optional<IdeaView> summary(String ideaId) {
+		return ideas.findById(ideaId).map(idea -> view(idea, List.of()));
+	}
+
+	/**
+	 * Remove the idea and its drafts. An attempt still running for it stores nothing: it no
+	 * longer owns the idea when it finishes. Joins the caller's transaction.
+	 */
+	public void delete(String ideaId) {
+		required.executeWithoutResult(status -> {
+			drafts.deleteByIdeaId(ideaId);
+			ideas.findById(ideaId).ifPresent(ideas::delete);
+		});
+	}
+
 	/** The project's ideas, newest first, without their drafts. */
 	public List<IdeaView> list(Long projectId) {
 		List<IdeaView> views = new ArrayList<>();

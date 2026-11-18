@@ -18,7 +18,7 @@
  * along with Requel. If not, see <http://www.gnu.org/licenses/>.
  *
  */
-import { ChangeDetectionStrategy, Component, computed, inject, OnInit, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, OnInit, signal, TemplateRef, ViewChild } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { DatePipe } from '@angular/common';
 import { ButtonModule } from 'primeng/button';
@@ -81,36 +81,30 @@ import { DestroyRef } from '@angular/core';
           [dataKey]="'id'"
           [testid]="'requirement-table'"
           (rowClick)="onRowClick($event)"
-        >
-          <ng-template #row let-req>
-            <td>
-              <span class="req-id">{{ req.requirementId }}</span>
-            </td>
-            <td class="req-text-cell">
-              <div class="req-shall-text">{{ req.shallText }}</div>
-            </td>
-            <td>
-              <p-tag [value]="getStatusLabel(req.status)" [severity]="getStatusSeverity(req.status)" />
-            </td>
-            <td>
-              <div class="review-badges">
-                @for (dept of reviewDepartments; track dept.value) {
-                  <span class="review-badge"
-                        [class.passed]="getReviewResult(req, dept.value) === 'PASSED'"
-                        [class.failed]="getReviewResult(req, dept.value) === 'FAILED'"
-                        [class.pending]="getReviewResult(req, dept.value) === 'NOT_REVIEWED'"
-                        pTooltip="{{ getDepartmentLabel(dept.value) }}: {{ getReviewResultLabel(getReviewResult(req, dept.value)) }}"
-                        tooltipPosition="top">
-                    <i [class]="dept.icon"></i>
-                  </span>
-                }
-              </div>
-            </td>
-            <td>{{ req.createdBy ?? '—' }}</td>
-            <td>{{ req.updatedAt | date:'short' }}</td>
-          </ng-template>
-        </app-data-table>
+        />
       }
+
+      <ng-template #idCell let-req><span class="req-id">{{ req.requirementId }}</span></ng-template>
+      <ng-template #textCell let-req><div class="req-shall-text">{{ req.shallText }}</div></ng-template>
+      <ng-template #statusCell let-req>
+        <p-tag [value]="getStatusLabel(req.status)" [severity]="getStatusSeverity(req.status)" />
+      </ng-template>
+      <ng-template #reviewsCell let-req>
+        <div class="review-badges">
+          @for (dept of reviewDepartments; track dept.value) {
+            <span class="review-badge"
+                  [class.passed]="getReviewResult(req, dept.value) === 'PASSED'"
+                  [class.failed]="getReviewResult(req, dept.value) === 'FAILED'"
+                  [class.pending]="getReviewResult(req, dept.value) === 'NOT_REVIEWED'"
+                  pTooltip="{{ getDepartmentLabel(dept.value) }}: {{ getReviewResultLabel(getReviewResult(req, dept.value)) }}"
+                  tooltipPosition="top">
+              <i [class]="dept.icon"></i>
+            </span>
+          }
+        </div>
+      </ng-template>
+      <ng-template #authorCell let-req>{{ req.createdBy ?? '—' }}</ng-template>
+      <ng-template #updatedCell let-req>{{ req.updatedAt | date:'short' }}</ng-template>
     </div>
   `,
   styles: [`
@@ -118,8 +112,7 @@ import { DestroyRef } from '@angular/core';
     .page-actions { display: flex; gap: 0.5rem; }
     .toolbar { margin-bottom: 1rem; }
     .req-id { font-family: monospace; font-weight: 600; color: var(--p-primary-color); }
-    .req-text-cell { max-width: 40rem; }
-    .req-shall-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.875rem; }
+    .req-shall-text { max-width: 40rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.875rem; }
     .review-badges { display: flex; gap: 0.25rem; flex-wrap: wrap; }
     .review-badge {
       display: inline-flex; align-items: center; justify-content: center;
@@ -160,14 +153,14 @@ export class RequirementListComponent implements OnInit {
 
   readonly reviewDepartments = REVIEW_DEPARTMENTS;
 
-  readonly columns: DataTableColumn<RequirementDto>[] = [
-    { field: 'requirementId', header: 'ID', sortable: true, class: 'req-id-col' },
-    { field: 'shallText', header: 'Shall Statement', sortable: false },
-    { field: 'status', header: 'Status', sortable: true, class: 'status-col' },
-    { field: 'reviews', header: 'Reviews', sortable: false, class: 'reviews-col' },
-    { field: 'createdBy', header: 'Author', sortable: true },
-    { field: 'updatedAt', header: 'Updated', sortable: true },
-  ];
+  // app-data-table renders each column through its cellTemplate (or the raw field when none).
+  @ViewChild('idCell', { static: true }) idCell!: TemplateRef<{ $implicit: RequirementDto }>;
+  @ViewChild('textCell', { static: true }) textCell!: TemplateRef<{ $implicit: RequirementDto }>;
+  @ViewChild('statusCell', { static: true }) statusCell!: TemplateRef<{ $implicit: RequirementDto }>;
+  @ViewChild('reviewsCell', { static: true }) reviewsCell!: TemplateRef<{ $implicit: RequirementDto }>;
+  @ViewChild('authorCell', { static: true }) authorCell!: TemplateRef<{ $implicit: RequirementDto }>;
+  @ViewChild('updatedCell', { static: true }) updatedCell!: TemplateRef<{ $implicit: RequirementDto }>;
+  columns: DataTableColumn<RequirementDto>[] = [];
 
   readonly rowActions: RowAction<RequirementDto>[] = [
     {
@@ -193,6 +186,14 @@ export class RequirementListComponent implements OnInit {
   canDelete = computed(() => this.permissionService.canDelete('Requirement'));
 
   ngOnInit(): void {
+    this.columns = [
+      { field: 'requirementId', header: 'ID', sortable: true, class: 'req-id-col', cellTemplate: this.idCell },
+      { field: 'shallText', header: 'Shall Statement', sortable: false, cellTemplate: this.textCell },
+      { field: 'status', header: 'Status', sortable: true, class: 'status-col', cellTemplate: this.statusCell },
+      { field: 'reviews', header: 'Reviews', sortable: false, class: 'reviews-col', cellTemplate: this.reviewsCell },
+      { field: 'createdBy', header: 'Author', sortable: true, cellTemplate: this.authorCell },
+      { field: 'updatedAt', header: 'Updated', sortable: true, cellTemplate: this.updatedCell },
+    ];
     this.route.paramMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(async (params: ParamMap) => {
       this.projectName = params.get('name') ?? '';
       await this.permissionService.loadForProject(this.projectName);

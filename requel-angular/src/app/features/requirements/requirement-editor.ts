@@ -47,7 +47,6 @@ import { CommandService, isNetworkError } from '../../core/command.service';
 import { ProjectService } from '../../core/project.service';
 import { PermissionService } from '../../core/permission.service';
 import { EventStreamService } from '../../core/event-stream.service';
-import { AnnotationsSectionComponent } from '../../shared/annotations-section';
 import { SourcesSectionComponent } from '../../shared/sources-section';
 import { AppFieldComponent, AppFieldControlDirective } from '../../shared/app-field';
 import { LoadingStateComponent } from '../../shared/loading-state';
@@ -69,7 +68,7 @@ const STALE_VERSION_MESSAGE =
   imports: [DatePipe, NgIf, PageHeaderComponent, AppCardComponent, ReactiveFormsModule, NgTemplateOutlet,
             ButtonModule, InputText, TextareaModule, TagModule, TooltipModule,
             SubmitErrorComponent, UpdateBannerComponent, ConfirmDialogModule,
-            AnnotationsSectionComponent, SourcesSectionComponent, AppFieldComponent, AppFieldControlDirective,
+            SourcesSectionComponent, AppFieldComponent, AppFieldControlDirective,
             AppFormWizardComponent, AppWizardStepComponent,
             LoadingStateComponent, ErrorStateComponent, SelectModule, DialogModule, AppDataTableComponent, FormsModule],
   providers: [ConfirmationService],
@@ -230,11 +229,8 @@ const STALE_VERSION_MESSAGE =
 
         <!-- Annotations & Sources -->
         @if (requirementId != null) {
-          <app-annotations-section
-            [projectName]="projectName"
-            entityType="Requirement"
-            [entityId]="requirementId"
-            />
+          <!-- Notes/issues are not shown: Idea and Requirement are not registered annotatable types
+             (ProjectAnnotatableRegistryConfiguration), so the API refuses them. -->
             <app-sources-section
               [projectName]="projectName"
               entityType="Requirement"

@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Exercise submission, generation, review and reload across real database transactions. */
 @TestPropertySource(properties = "requel.ai.enabled=true")
 class RequirementBreakdownIT extends AbstractIntegrationTestCase {
-    @org.springframework.test.context.bean.override.mockito.MockitoBean(name = "stubAiClient")
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
     private AiAnalysisClient provider;
 
     private static AiFindingDraft proposal(String name) {

@@ -4,6 +4,9 @@ import com.rreganjr.platform.command.AuthorizationException;
 import com.rreganjr.requel.assistant.ai.IdeaGenerationService;
 import com.rreganjr.requel.assistant.ai.IdeaToRequirementsService;
 import com.rreganjr.requel.assistant.api.UserRef;
+import com.rreganjr.requel.gateway.CommandGateway;
+import com.rreganjr.requel.gateway.GatewayException;
+import com.rreganjr.requel.gateway.GatewayRequest;
 import com.rreganjr.requel.project.*;
 import com.rreganjr.requel.project.Requirement.*;
 import com.rreganjr.requel.project.impl.IdeaImpl;
@@ -23,7 +26,12 @@ import org.slf4j.LoggerFactory;
 import org.springframework.lang.Nullable;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
@@ -38,18 +46,31 @@ public class RequirementController {
     private final ProjectRepository projects;
     private final CurrentUserResolver users;
     private final IdeaGenerationService ideaGenerationService;
+    private final CommandGateway gateway;
+    private final TransactionOperations transactions;
 
+    @Autowired
     public RequirementController(ProjectRepository projects, CurrentUserResolver users,
-            @Nullable IdeaGenerationService ideaGenerationService) {
+            @Nullable IdeaGenerationService ideaGenerationService, CommandGateway gateway,
+            PlatformTransactionManager transactionManager) {
+        this(projects, users, ideaGenerationService, gateway, new TransactionTemplate(transactionManager));
+    }
+
+    RequirementController(ProjectRepository projects, CurrentUserResolver users,
+            @Nullable IdeaGenerationService ideaGenerationService, CommandGateway gateway,
+            TransactionOperations transactions) {
         this.projects = projects;
         this.users = users;
         this.ideaGenerationService = ideaGenerationService;
+        this.gateway = gateway;
+        this.transactions = transactions;
     }
     public record Create(Long ideaId, String shallText, String requirementId) { }
     public record Edit(String shallText, Long version, String requirementId) { }
     public record Version(Long version) { }
     public record ReviewRequest(Department department, Result result, String comments, Long version) { }
     public record Submit(String sourceText) { }
+    public record NewProjectIdea(String projectName, String sourceText) { }
     /** One proposal identified by its database ID and optionally its displayed version. */
     public record Decision(Long requirementId, BreakdownAction action, String revisedText, String feedback, Long version) { }
     /** Complete set of decisions for one idea. */
@@ -68,8 +89,11 @@ public class RequirementController {
         }
         return new Caller(p, u);
     }
+    /**
+     * The departments the user may review, decided by their workflow role alone: a product
+     * manager approves and reopens but never reviews, even with the system administrator role.
+     */
     private static List<Department> allowedReviewDepartments(User user) {
-        if (user.hasRole(SystemAdminUserRole.class)) return List.of(Department.values());
         WorkflowRole role = user.getWorkflowRole();
         if (role == null) return List.of();
         return switch (role) {
@@ -133,6 +157,9 @@ public class RequirementController {
         v.put("createdBy", i.getCreatedBy() == null ? null : i.getCreatedBy().getUsername());
         v.put("createdAt", i.getDateCreated());
         v.put("generationId", i.getGenerationId());
+        v.put("generation", generation(i));
+        v.put("canDelete", deletable(i)
+            && StakeholderAuthorizationChecker.isSatisfied(c.project, c.user, Project.class, "Delete"));
         v.put("canReviewBreakdown", i.getStatus() == Idea.Status.BREAKDOWN_REVIEW && manager(c)
             && StakeholderAuthorizationChecker.isSatisfied(c.project, c.user, Project.class, "Edit"));
         v.put("derivedRequirements", i.getDerivedRequirementsInternal().stream()
@@ -145,6 +172,19 @@ public class RequirementController {
                 return row;
             }).toList());
         return v;
+    }
+    /** The AI generation's state, or null when AI is off or the idea was never linked to one. */
+    private Map<String, Object> generation(IdeaImpl i) {
+        if (ideaGenerationService == null || i.getGenerationId() == null) return null;
+        return ideaGenerationService.summary(i.getGenerationId()).map(g -> {
+            Map<String, Object> v = new LinkedHashMap<>();
+            v.put("status", g.status()); v.put("error", g.errorSummary()); v.put("retryable", g.retryable());
+            return v;
+        }).orElse(null);
+    }
+    /** An idea can be deleted until any of its requirements has moved past draft. */
+    private static boolean deletable(IdeaImpl i) {
+        return i.getDerivedRequirementsInternal().stream().allMatch(r -> r.getStatus() == Status.DRAFT);
     }
     @GetMapping
     @Transactional(readOnly = true)
@@ -164,7 +204,8 @@ public class RequirementController {
     public Map<String, Object> create(@RequestParam String projectName, @RequestBody Create body) {
         Caller c = caller(projectName, "Edit", Project.class);
         RequirementImpl r = new RequirementImpl(c.project.getId(), body.ideaId == null ? null : idea(c, body.ideaId), body.shallText, c.user.getUsername());
-        r.setRequirementCode(body.requirementId);
+        r.setRequirementCode(body.requirementId == null || body.requirementId.isBlank()
+            ? RequirementCodes.code(RequirementCodes.highestNumber(em, c.project.getId()) + 1) : body.requirementId);
         em.persist(r); em.flush(); audit(c, "CreateRequirement", r.getId()); return view(c, r);
     }
     @PutMapping("/{id}")
@@ -181,8 +222,7 @@ public class RequirementController {
             throw new AuthorizationException("Your workflow role cannot submit this department review.");
         }
         RequirementImpl r = requirement(c, id); version(r, body.version);
-        String reviewerRole = c.user.hasRole(SystemAdminUserRole.class)
-                ? "System Administrator" : c.user.getWorkflowRole().getDisplayName();
+        String reviewerRole = c.user.getWorkflowRole().getDisplayName();
         r.review(body.department, body.result, body.comments, c.user.getUsername(), reviewerRole);
         em.flush(); audit(c, "ReviewRequirement", id); return view(c, r);
     }
@@ -226,12 +266,69 @@ public class RequirementController {
     @PostMapping(value = "/ideas", consumes = "multipart/form-data")
     public Map<String, Object> submitFile(@RequestParam String projectName,
             @RequestParam(defaultValue = "") String sourceText, @RequestParam(required = false) MultipartFile file) {
-        String text = sourceText + (file == null ? "" : "\n\n" + IdeaFileText.read(file));
-        return submit(projectName, text, file == null ? null : file.getOriginalFilename());
+        return submit(projectName, withFile(sourceText, file), fileName(file));
     }
+
+    /** Create a project from an idea: the project first, then the idea submitted to it. */
+    @PostMapping(value = "/ideas/new-project", consumes = "application/json")
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @ResponseStatus(HttpStatus.CREATED)
+    public Map<String, Object> submitNewProject(@RequestBody NewProjectIdea body) {
+        return newProject(body.projectName(), body.sourceText(), null);
+    }
+    @PostMapping(value = "/ideas/new-project", consumes = "multipart/form-data")
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @ResponseStatus(HttpStatus.CREATED)
+    public Map<String, Object> submitNewProjectFile(@RequestParam String projectName,
+            @RequestParam(defaultValue = "") String sourceText, @RequestParam(required = false) MultipartFile file) {
+        return newProject(projectName, withFile(sourceText, file), fileName(file));
+    }
+
+    /**
+     * Runs outside this class's transaction: the project is created through the command gateway
+     * in its own transaction, and a refused command (e.g. the name is taken) must not leave a
+     * surrounding one rollback-only. The idea is then submitted in a transaction of its own.
+     */
+    private Map<String, Object> newProject(String projectName, String text, String filename) {
+        String name = projectName == null ? "" : projectName.strip();
+        if (name.isEmpty()) throw new IllegalArgumentException("A project name is required.");
+        requireIdeaText(text);
+        try {
+            gateway.execute(new GatewayRequest("EditProject",
+                Map.of("name", name, "description", "Created from an idea.")));
+        } catch (GatewayException e) {
+            throw new ResponseStatusException(gatewayStatus(e), e.getMessage());
+        }
+        return transactions.execute(status -> submit(name, text, filename));
+    }
+
+    private static HttpStatus gatewayStatus(GatewayException e) {
+        return switch (e.getKind()) {
+            case UNAUTHORIZED -> HttpStatus.FORBIDDEN;
+            case INVALID_INPUT, NOT_ALLOWED -> HttpStatus.BAD_REQUEST;
+            case NOT_FOUND -> HttpStatus.NOT_FOUND;
+            default -> HttpStatus.CONFLICT;
+        };
+    }
+    private static String withFile(String sourceText, MultipartFile file) {
+        String typed = sourceText == null ? "" : sourceText;
+        return file == null || file.isEmpty() ? typed : typed + "\n\n" + IdeaFileText.read(file);
+    }
+    private static String fileName(MultipartFile file) {
+        return file == null || file.isEmpty() ? null : file.getOriginalFilename();
+    }
+    private static void requireIdeaText(String text) {
+        if (text == null || text.strip().length() < 10) throw new IllegalArgumentException("An idea needs at least 10 characters.");
+    }
+
+    /**
+     * Save the idea and, when AI is on, queue its generation and link the two in this
+     * transaction. The generation runs only after the commit, so the link is in place when
+     * {@link IdeaGenerationCallback} looks the idea up to create its requirements.
+     */
     private Map<String, Object> submit(String projectName, String text, String filename) {
         Caller c = caller(projectName, "Edit", Project.class);
-        if (text == null || text.strip().length() < 10) throw new IllegalArgumentException("An idea needs at least 10 characters.");
+        requireIdeaText(text);
         IdeaImpl i = new IdeaImpl(c.project.getId(), text.strip(), filename, c.user);
         em.persist(i);
         if (ideaGenerationService != null) {
@@ -246,6 +343,40 @@ public class RequirementController {
         em.flush();
         audit(c, "SubmitWorkflowIdea", i.getId());
         return ideaView(c, i);
+    }
+
+    /** Run the idea's AI generation again after it failed or was skipped. */
+    @PostMapping("/ideas/{id}/retry-generation")
+    public Map<String, Object> retryGeneration(@RequestParam String projectName, @PathVariable long id) {
+        Caller c = caller(projectName, "Edit", Project.class);
+        IdeaImpl i = idea(c, id);
+        if (ideaGenerationService == null || i.getGenerationId() == null)
+            throw new IllegalStateException("AI generation is not available for this idea.");
+        if (i.getStatus() != Idea.Status.SUBMITTED)
+            throw new IllegalStateException("This idea's requirements have already been generated.");
+        try {
+            ideaGenerationService.retry(i.getGenerationId());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("This idea's AI generation no longer exists.");
+        }
+        audit(c, "RetryIdeaGeneration", id);
+        return ideaView(c, i);
+    }
+
+    /** Delete an idea, its draft requirements and its AI generation. */
+    @DeleteMapping("/ideas/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteIdea(@RequestParam String projectName, @PathVariable long id, @RequestParam long version) {
+        Caller c = caller(projectName, "Delete", Project.class);
+        IdeaImpl i = idea(c, id);
+        if (i.getVersion() != version)
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This idea changed. Reload before deleting.");
+        if (!deletable(i))
+            throw new IllegalStateException("Only an idea whose requirements are all still drafts can be deleted.");
+        String generationId = i.getGenerationId();
+        em.remove(i); // its requirements go with it (cascade + orphan removal)
+        if (generationId != null && ideaGenerationService != null) ideaGenerationService.delete(generationId);
+        audit(c, "DeleteWorkflowIdea", id);
     }
 
     /** Apply the PM's decisions and complete the idea in the same transaction as the audit. */
@@ -299,11 +430,11 @@ public class RequirementController {
         caller(projectName, null, null);
         throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Jama search is not configured.");
     }
-    @PostMapping({"/{id}/compare", "/comparisons/{id}/resolve", "/ideas/clarifications/{id}/answer"})
+    @PostMapping({"/{id}/compare", "/comparisons/{id}/resolve"})
     public void unconfigured(@RequestParam String projectName, @PathVariable long id) {
         caller(projectName, "Edit", Project.class);
         throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-            "AI clarification, decomposition and comparison are not connected to this workflow yet.");
+            "AI comparison is not connected to this workflow yet.");
     }
     @ExceptionHandler(AuthorizationException.class)
     public ResponseEntity<?> forbidden(AuthorizationException e) { return ResponseEntity.status(403).body(Map.of("message", e.getMessage())); }

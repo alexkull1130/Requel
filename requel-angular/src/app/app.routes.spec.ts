@@ -12,7 +12,10 @@ const EXPECTED = [
   '', 'account', 'settings',
   'users', 'users/:username', 'global-tags', 'tag-categories', 'dictionary', 'maintenance',
   'projects', 'projects/new',
-  'ideas/new', 'ideas/:project/:id',
+  'ideas/new',
+  'projects/:name/requirements', 'projects/:name/requirements/new',
+  'projects/:name/requirements/:requirementId', 'projects/:name/requirements/:requirementId/edit',
+  'projects/:name/ideas', 'projects/:name/ideas/new', 'projects/:name/ideas/:ideaId',
   'projects/:name/stakeholders', 'projects/:name/stakeholders/:stakeholderId',
   'projects/:name/goals', 'projects/:name/goals/:goalId',
   'projects/:name/stories', 'projects/:name/stories/:storyId',
@@ -36,6 +39,7 @@ const EDITORS = [
   'projects/:name/scenarios/:scenarioId', 'projects/:name/use-cases/:useCaseId',
   'projects/:name/terms/:termId', 'projects/:name/reports/:reportId',
   'projects/:name/definitions/:key',
+  'ideas/new', 'projects/:name/ideas/new', 'projects/:name/ideas/:ideaId',
 ];
 
 describe('app routes (#142)', () => {

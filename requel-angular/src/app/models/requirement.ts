@@ -87,29 +87,32 @@ export interface BreakdownProposal {
   feedback: string | null;
 }
 
+export type IdeaStatus = 'SUBMITTED' | 'CLARIFYING' | 'BREAKDOWN_REVIEW' | 'COMPLETE';
+export type GenerationStatus = 'PENDING' | 'GENERATING' | 'DRAFTED' | 'FAILED' | 'SKIPPED';
+
+/** The AI generation that proposes an idea's requirements. */
+export interface IdeaGeneration {
+  status: GenerationStatus;
+  /** Why the last attempt failed or was skipped. */
+  error: string | null;
+  retryable: boolean;
+}
+
 /** Idea that spawns requirements (UC-01..03). */
 export interface IdeaDto {
   id: number;
   version: number;
   externalId: string | null;
   sourceText: string;
-  status: 'SUBMITTED' | 'CLARIFYING' | 'BREAKDOWN_REVIEW' | 'COMPLETE';
+  status: IdeaStatus;
   createdBy: string | null;
   createdAt: string;
   generationId: string | null;
+  /** Null when AI is off or the idea was never linked to a generation. */
+  generation: IdeaGeneration | null;
   canReviewBreakdown: boolean;
+  canDelete: boolean;
   derivedRequirements: BreakdownProposal[] | null;
-}
-
-/** Clarification question on an idea (UC-02). */
-export interface ClarificationDto {
-  id: number;
-  version: number;
-  question: string;
-  answer: string | null;
-  answeredBy: string | null;
-  answeredAt: string | null;
-  createdAt: string;
 }
 
 /** Overlap comparison between a draft and an existing requirement (UC-05, F-02/08). */

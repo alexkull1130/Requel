@@ -44,9 +44,12 @@ public class IdeaGenerationCallback implements IdeaGenerationService.GenerationC
 
         IdeaImpl idea = linked.get();
         String author = idea.getCreatedBy() == null ? "ai" : idea.getCreatedBy().getUsername();
+        // Number the drafts after the project's existing requirements: REQ-1, REQ-2, ...
+        long number = RequirementCodes.highestNumber(em, idea.getProjectId());
         for (var draft : drafts) {
-            // RequirementImpl derives the visible REQ code from the database-assigned ID.
-            em.persist(new RequirementImpl(idea, draft.text(), author));
+            RequirementImpl requirement = new RequirementImpl(idea, draft.text(), author);
+            requirement.setRequirementCode(RequirementCodes.code(++number));
+            em.persist(requirement);
         }
         idea.setStatus(Idea.Status.BREAKDOWN_REVIEW);
     }

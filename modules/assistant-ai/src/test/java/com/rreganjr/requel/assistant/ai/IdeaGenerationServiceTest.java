@@ -24,6 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -86,6 +87,8 @@ class IdeaGenerationServiceTest {
 		when(ideas.claim(anyString(), anyString(), any(Instant.class), any(Instant.class)))
 				.thenAnswer(call -> claim(call.getArgument(0), call.getArgument(1),
 						call.getArgument(2), call.getArgument(3)));
+		doAnswer(call -> ideaRows.remove(call.<IdeaEntity>getArgument(0).getId()))
+				.when(ideas).delete(any(IdeaEntity.class));
 		when(drafts.saveAll(any())).thenAnswer(call -> {
 			Iterable<IdeaDraftEntity> rows = call.getArgument(0);
 			rows.forEach(draftRows::add);
@@ -267,6 +270,48 @@ class IdeaGenerationServiceTest {
 
 		assertThat(entity.getStatus()).isEqualTo("GENERATING");
 		assertThat(draftRows).isEmpty();
+	}
+
+	@Test
+	void deleteRemovesTheIdeaAndItsDrafts() throws Exception {
+		aiClient.response = reply(finding("GOAL", "Book remotely", "Members reserve a place."));
+		IdeaGenerationService service = service(enabledProperties());
+		String id = service.submit(2L, USER, idea());
+		assertThat(draftRows).hasSize(1);
+
+		service.delete(id);
+
+		assertThat(ideaRows).doesNotContainKey(id);
+		assertThat(draftRows).isEmpty();
+		assertThat(service.summary(id)).isEmpty();
+		service.delete(id); // deleting again is harmless
+	}
+
+	@Test
+	void anAttemptThatFinishesAfterDeleteStoresNothing() throws Exception {
+		executor = task -> { }; // hold the queued run; it is run by hand below
+		aiClient.response = reply(finding("GOAL", "Book remotely", "Members reserve a place."));
+		IdeaGenerationService service = service(enabledProperties());
+		String id = service.submit(2L, USER, idea());
+		aiClient.beforeReturn = () -> service.delete(id);
+
+		service.run(id);
+
+		assertThat(ideaRows).doesNotContainKey(id);
+		assertThat(draftRows).isEmpty();
+	}
+
+	@Test
+	void summaryLeavesOutTheDrafts() throws Exception {
+		aiClient.response = reply(finding("GOAL", "Book remotely", "Members reserve a place."));
+		IdeaGenerationService service = service(enabledProperties());
+		String id = service.submit(2L, USER, idea());
+
+		IdeaView summary = service.summary(id).orElseThrow();
+
+		assertThat(summary.status()).isEqualTo("DRAFTED");
+		assertThat(summary.drafts()).isEmpty();
+		assertThat(service.get(id).orElseThrow().drafts()).hasSize(1);
 	}
 
 	@Test

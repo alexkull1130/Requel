@@ -22,7 +22,7 @@ import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../environments/environment';
-import { BreakdownDecision, RequirementDto, IdeaDto, ClarificationDto, OverlapComparisonDto, RequirementStatus } from '../models/requirement';
+import { BreakdownDecision, RequirementDto, IdeaDto, OverlapComparisonDto, RequirementStatus } from '../models/requirement';
 
 @Injectable({ providedIn: 'root' })
 export class RequirementService {
@@ -102,8 +102,8 @@ export class RequirementService {
     return firstValueFrom(this.http.get<IdeaDto>(`${this.base}/ideas/${ideaId}`, { params }));
   }
 
-  /** Submit a new idea (UC-01). */
-  async submitIdea(projectName: string, sourceText: string, file?: File): Promise<IdeaDto> {
+  /** Submit an idea to a project; its AI generation is queued and fills the requirements list (UC-01). */
+  async submitIdea(projectName: string, sourceText: string, file?: File | null): Promise<IdeaDto> {
     const params = new HttpParams().set('projectName', projectName);
     if (file) {
       const formData = new FormData();
@@ -114,10 +114,28 @@ export class RequirementService {
     return firstValueFrom(this.http.post<IdeaDto>(`${this.base}/ideas`, { sourceText }, { params }));
   }
 
-  /** Answer a clarification question (UC-02). */
-  async answerClarification(projectName: string, clarificationId: number, answer: string): Promise<ClarificationDto> {
+  /** Create a project and submit the idea to it in one call. */
+  async submitIdeaNewProject(projectName: string, sourceText: string, file?: File | null): Promise<IdeaDto> {
+    if (file) {
+      const formData = new FormData();
+      formData.append('projectName', projectName);
+      formData.append('sourceText', sourceText);
+      formData.append('file', file);
+      return firstValueFrom(this.http.post<IdeaDto>(`${this.base}/ideas/new-project`, formData));
+    }
+    return firstValueFrom(this.http.post<IdeaDto>(`${this.base}/ideas/new-project`, { projectName, sourceText }));
+  }
+
+  /** Run a failed or skipped AI generation again. */
+  async retryIdeaGeneration(projectName: string, ideaId: number): Promise<IdeaDto> {
     const params = new HttpParams().set('projectName', projectName);
-    return firstValueFrom(this.http.post<ClarificationDto>(`${this.base}/ideas/clarifications/${clarificationId}/answer`, { answer }, { params }));
+    return firstValueFrom(this.http.post<IdeaDto>(`${this.base}/ideas/${ideaId}/retry-generation`, {}, { params }));
+  }
+
+  /** Delete an idea together with its (still draft) requirements. */
+  async deleteIdea(projectName: string, ideaId: number, version: number): Promise<void> {
+    const params = new HttpParams().set('projectName', projectName).set('version', version);
+    return firstValueFrom(this.http.delete<void>(`${this.base}/ideas/${ideaId}`, { params }));
   }
 
   /** Review breakdown: keep/reject/revise derived requirements (UC-03). */

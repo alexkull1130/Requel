@@ -1,16 +1,255 @@
-import { TestBed } from '@angular/core/testing';
-import { ActivatedRoute, Router } from '@angular/router';
+import { CUSTOM_ELEMENTS_SCHEMA } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { HttpErrorResponse } from '@angular/common/http';
+import { provideNoopAnimations } from '@angular/platform-browser/animations';
+import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
 import { ConfirmationService, MessageService } from 'primeng/api';
+import { ConfirmDialogModule } from 'primeng/confirmdialog';
+import { of } from 'rxjs';
 import { AnnouncerService } from '../../core/announcer.service';
-import { CommandService } from '../../core/command.service';
-import { EventStreamService } from '../../core/event-stream.service';
-import { PermissionService } from '../../core/permission.service';
 import { ProjectService } from '../../core/project.service';
 import { RequirementService } from '../../core/requirement.service';
-import { IdeaDto } from '../../models/requirement';
-import { IdeaEditorComponent } from './idea-editor';
+import { GenerationStatus, IdeaDto } from '../../models/requirement';
+import { SourcesSectionComponent } from '../../shared/sources-section';
+import { IdeaEditorComponent, POLL_INTERVAL_MS, POLL_LIMIT_MS } from './idea-editor';
 
-describe('Idea editor breakdown review', () => {
+function ideaDto(overrides: Partial<IdeaDto> = {}): IdeaDto {
+  return {
+    id: 5, version: 1, externalId: null, sourceText: 'Export reports', status: 'SUBMITTED',
+    createdBy: 'pm', createdAt: '2026-11-17T00:00:00Z', generationId: 'g1',
+    generation: { status: 'GENERATING', error: null, retryable: false },
+    canReviewBreakdown: false, canDelete: true, derivedRequirements: [], ...overrides,
+  };
+}
+
+function generating(status: GenerationStatus = 'GENERATING', error: string | null = null): Partial<IdeaDto> {
+  return { generation: { status, error, retryable: status === 'FAILED' } };
+}
+
+const drafted: Partial<IdeaDto> = {
+  status: 'BREAKDOWN_REVIEW', canReviewBreakdown: true,
+  generation: { status: 'DRAFTED', error: null, retryable: false },
+  derivedRequirements: [10, 11].map(id => ({ id, version: 0, requirementId: 'REQ-' + id,
+    shallText: 'Export a report', status: 'DRAFT' as const, breakdownAction: null, feedback: null })),
+};
+
+describe('IdeaEditorComponent page', () => {
+  const service = {
+    getIdea: vi.fn(), submitIdea: vi.fn(), submitIdeaNewProject: vi.fn(),
+    retryIdeaGeneration: vi.fn(), deleteIdea: vi.fn(), reviewBreakdown: vi.fn(),
+  };
+  const confirm = vi.fn();
+  let navigate: ReturnType<typeof vi.fn>;
+
+  function render(params: Record<string, string>, data: Record<string, unknown> = {}): ComponentFixture<IdeaEditorComponent> {
+    TestBed.configureTestingModule({
+      imports: [IdeaEditorComponent],
+      providers: [
+        provideNoopAnimations(),
+        provideRouter([]),
+        { provide: ActivatedRoute, useValue: { paramMap: of(convertToParamMap(params)), snapshot: { data } } },
+        { provide: RequirementService, useValue: service },
+        { provide: ProjectService, useValue: { notifyTreeChanged: vi.fn() } },
+        { provide: AnnouncerService, useValue: { announce: vi.fn() } },
+        { provide: MessageService, useValue: { add: vi.fn() } },
+      ],
+    });
+    // The sources panel and the confirm dialog have their own services; not under test here.
+    TestBed.overrideComponent(IdeaEditorComponent, {
+      remove: { imports: [SourcesSectionComponent, ConfirmDialogModule], providers: [ConfirmationService] },
+      add: { schemas: [CUSTOM_ELEMENTS_SCHEMA], providers: [{ provide: ConfirmationService, useValue: { confirm } }] },
+    });
+    navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true) as unknown as ReturnType<typeof vi.fn>;
+    const fixture = TestBed.createComponent(IdeaEditorComponent);
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  const el = (f: ComponentFixture<IdeaEditorComponent>) => f.nativeElement as HTMLElement;
+  const phaseOf = (f: ComponentFixture<IdeaEditorComponent>) =>
+    el(f).querySelector('[data-testid="idea-phase"]')?.getAttribute('data-phase');
+  const settle = async (f: ComponentFixture<IdeaEditorComponent>) => {
+    await vi.advanceTimersByTimeAsync(0);
+    f.detectChanges();
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    Object.values(service).forEach(fn => fn.mockReset());
+    confirm.mockReset();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  describe('submitting', () => {
+    function fill(f: ComponentFixture<IdeaEditorComponent>, text: string, projectName?: string): void {
+      const form = f.componentInstance.form;
+      if (projectName !== undefined) form.controls.projectName.setValue(projectName);
+      form.controls.sourceText.setValue(text);
+      f.detectChanges();
+    }
+    const submit = (f: ComponentFixture<IdeaEditorComponent>) =>
+      (el(f).querySelector('[data-testid="idea-submit"] button') as HTMLButtonElement).click();
+
+    it('submits the idea to the project and opens it', async () => {
+      service.submitIdea.mockResolvedValue(ideaDto({ id: 9 }));
+      const f = render({ name: 'alpha' });
+      expect(el(f).querySelector('[data-testid="idea-project-name"]')).toBeNull();
+      fill(f, 'Let members book classes');
+
+      submit(f);
+      await settle(f);
+
+      expect(service.submitIdea).toHaveBeenCalledWith('alpha', 'Let members book classes', null);
+      expect(navigate).toHaveBeenCalledWith(['/projects', 'alpha', 'ideas', 9]);
+    });
+
+    it('creates a project from the idea, requiring its name', async () => {
+      service.submitIdeaNewProject.mockResolvedValue(ideaDto({ id: 3 }));
+      const f = render({}, { newProject: true });
+      expect(el(f).querySelector('[data-testid="idea-project-name"]')).not.toBeNull();
+      fill(f, 'Let members book classes', '');
+      submit(f);
+      await settle(f);
+      expect(service.submitIdeaNewProject).not.toHaveBeenCalled();
+
+      fill(f, 'Let members book classes', '  Gym  ');
+      submit(f);
+      await settle(f);
+
+      expect(service.submitIdeaNewProject).toHaveBeenCalledWith('Gym', 'Let members book classes', null);
+      expect(navigate).toHaveBeenCalledWith(['/projects', 'Gym', 'ideas', 3]);
+    });
+
+    it('points at the existing project when the name is taken, until the name is changed', async () => {
+      service.submitIdeaNewProject.mockRejectedValue(new HttpErrorResponse({
+        status: 409, error: { message: 'The name conflicts with an existing Project' } }));
+      const f = render({}, { newProject: true });
+      fill(f, 'Let members book classes', 'Gym');
+
+      submit(f);
+      await settle(f);
+
+      const taken = el(f).querySelector('[data-testid="idea-name-taken"]');
+      expect(taken?.textContent).toContain('A project named “Gym” already exists.');
+      expect(taken?.querySelector('a')?.getAttribute('href')).toBe('/projects/Gym');
+      expect(el(f).querySelector('[data-testid="idea-error"]')?.textContent ?? '').not.toContain('conflicts');
+      expect((el(f).querySelector('[data-testid="idea-submit"] button') as HTMLButtonElement).disabled).toBe(false);
+      expect(navigate).not.toHaveBeenCalled();
+
+      fill(f, 'Let members book classes', 'Gym 2');
+      expect(el(f).querySelector('[data-testid="idea-name-taken"]')).toBeNull();
+    });
+
+    it('shows any other server error and stays usable', async () => {
+      service.submitIdea.mockRejectedValue(new HttpErrorResponse({ status: 500, error: { message: 'Database down' } }));
+      const f = render({ name: 'alpha' });
+      fill(f, 'Let members book classes');
+
+      submit(f);
+      await settle(f);
+
+      expect(el(f).querySelector('[data-testid="idea-error"]')?.textContent).toContain('Database down');
+      expect((el(f).querySelector('[data-testid="idea-submit"] button') as HTMLButtonElement).disabled).toBe(false);
+    });
+  });
+
+  describe('following the generation', () => {
+    it('polls while generating and shows the review once the requirements are drafted', async () => {
+      service.getIdea.mockResolvedValueOnce(ideaDto()).mockResolvedValueOnce(ideaDto(generating('PENDING')))
+        .mockResolvedValue(ideaDto(drafted));
+      const f = render({ name: 'alpha', ideaId: '5' });
+      await settle(f);
+      expect(phaseOf(f)).toBe('generating');
+
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+      f.detectChanges();
+      expect(phaseOf(f)).toBe('generating');
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+      f.detectChanges();
+
+      expect(phaseOf(f)).toBe('review');
+      expect(el(f).querySelectorAll('[data-testid="idea-breakdown-item"]').length).toBe(2);
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 3);
+      expect(service.getIdea).toHaveBeenCalledTimes(3);
+    });
+
+    it('stops polling when the page is left', async () => {
+      service.getIdea.mockResolvedValue(ideaDto());
+      const f = render({ name: 'alpha', ideaId: '5' });
+      await settle(f);
+
+      f.destroy();
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 5);
+
+      expect(service.getIdea).toHaveBeenCalledTimes(1);
+    });
+
+    it('gives up after the poll limit and offers a refresh', async () => {
+      service.getIdea.mockResolvedValue(ideaDto());
+      const f = render({ name: 'alpha', ideaId: '5' });
+      await settle(f);
+
+      await vi.advanceTimersByTimeAsync(POLL_LIMIT_MS + POLL_INTERVAL_MS);
+      f.detectChanges();
+      const calls = service.getIdea.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 5);
+
+      expect(service.getIdea).toHaveBeenCalledTimes(calls);
+      expect(el(f).querySelector('[data-testid="idea-phase"]')?.textContent).toContain('Still generating');
+    });
+
+    it('shows a failed generation and retries it', async () => {
+      service.getIdea.mockResolvedValue(ideaDto(generating('FAILED', 'provider down')));
+      service.retryIdeaGeneration.mockResolvedValue(ideaDto());
+      const f = render({ name: 'alpha', ideaId: '5' });
+      await settle(f);
+      expect(phaseOf(f)).toBe('failed');
+      expect(el(f).querySelector('[data-testid="idea-generation-error"]')?.textContent).toContain('provider down');
+
+      (el(f).querySelector('[data-testid="idea-retry"] button') as HTMLButtonElement).click();
+      await settle(f);
+
+      expect(service.retryIdeaGeneration).toHaveBeenCalledWith('alpha', 5);
+      expect(phaseOf(f)).toBe('generating');
+    });
+
+    it('says when AI generation is not available', async () => {
+      service.getIdea.mockResolvedValue(ideaDto({ generation: null, generationId: null }));
+      const f = render({ name: 'alpha', ideaId: '5' });
+      await settle(f);
+      expect(phaseOf(f)).toBe('unavailable');
+      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 2);
+      expect(service.getIdea).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('deleting', () => {
+    it('deletes after confirmation and returns to the ideas list', async () => {
+      service.getIdea.mockResolvedValue(ideaDto({ ...drafted, canReviewBreakdown: false }));
+      service.deleteIdea.mockResolvedValue(undefined);
+      const f = render({ name: 'alpha', ideaId: '5' });
+      await settle(f);
+
+      (el(f).querySelector('[data-testid="idea-delete"] button') as HTMLButtonElement).click();
+      expect(confirm.mock.lastCall?.[0].message).toContain('2 draft requirements');
+      expect(service.deleteIdea).not.toHaveBeenCalled();
+      confirm.mock.lastCall?.[0].accept();
+      await settle(f);
+
+      expect(service.deleteIdea).toHaveBeenCalledWith('alpha', 5, 1);
+      expect(navigate).toHaveBeenCalledWith(['/projects', 'alpha', 'ideas']);
+    });
+
+    it('hides Delete once the idea cannot be deleted', async () => {
+      service.getIdea.mockResolvedValue(ideaDto({ canDelete: false }));
+      const f = render({ name: 'alpha', ideaId: '5' });
+      await settle(f);
+      expect(el(f).querySelector('[data-testid="idea-delete"]')).toBeNull();
+    });
+  });
+});
+
+describe('IdeaEditorComponent breakdown review', () => {
   const reviewBreakdown = vi.fn();
   const confirm = vi.fn();
   let editor: IdeaEditorComponent;
@@ -19,8 +258,7 @@ describe('Idea editor breakdown review', () => {
     reviewBreakdown.mockReset();
     confirm.mockReset();
     TestBed.configureTestingModule({ providers: [
-      ...[ActivatedRoute, Router, AnnouncerService, CommandService, EventStreamService,
-        PermissionService, ProjectService].map(provide => ({ provide, useValue: {} })),
+      ...[ActivatedRoute, Router, AnnouncerService, ProjectService].map(provide => ({ provide, useValue: {} })),
       { provide: MessageService, useValue: { add: vi.fn() } },
       { provide: ConfirmationService, useValue: { confirm } },
       { provide: RequirementService, useValue: { reviewBreakdown } }
@@ -28,10 +266,7 @@ describe('Idea editor breakdown review', () => {
     editor = TestBed.runInInjectionContext(() => new IdeaEditorComponent());
     editor.projectName = 'alpha';
     editor.ideaId = 5;
-    idea = { id: 5, version: 1, externalId: null, sourceText: 'Export reports', status: 'BREAKDOWN_REVIEW',
-      createdBy: 'pm', createdAt: '', generationId: 'g1', canReviewBreakdown: true,
-      derivedRequirements: [10, 11].map(id => ({ id, version: 0, requirementId: 'REQ-' + id,
-        shallText: 'Export a report', status: 'DRAFT', breakdownAction: null, feedback: null })) };
+    idea = ideaDto(drafted);
     editor.idea.set(idea);
   });
 

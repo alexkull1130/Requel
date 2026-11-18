@@ -157,8 +157,8 @@ function persistExpandedProjectNames(names: Set<string>): void {
               <a routerLink="/projects" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: true }" class="sidebar-link" aria-label="List projects">
                 <i class="pi pi-list"></i> List
               </a>
-              <a routerLink="/ideas/new" routerLinkActive="active" class="sidebar-link" aria-label="Submit a new idea">
-                <i class="pi pi-lightbulb"></i> Submit idea
+              <a routerLink="/ideas/new" routerLinkActive="active" class="sidebar-link" aria-label="New project from an idea">
+                <i class="pi pi-lightbulb"></i> New project from idea
               </a>
             </div>
 
@@ -390,6 +390,8 @@ export class SidebarNavComponent implements OnInit {
       this.router.navigate(['/projects', data.name]);
     } else if (data.type === 'Requirements') {
       this.router.navigate(['/projects', data.projectName, 'requirements']);
+    } else if (data.type === 'Ideas') {
+      this.router.navigate(['/projects', data.projectName, 'ideas']);
     } else if (data.type === 'Stakeholders') {
       this.router.navigate(['/projects', data.projectName, 'stakeholders']);
     } else if (data.type === 'Goals') {
@@ -426,6 +428,7 @@ export class SidebarNavComponent implements OnInit {
   private entityGroups(project: ProjectDto): TreeNode[] {
     const groups: { label: string; type: string; count: number; icon: string }[] = [
       { label: 'Requirements & reviews', type: 'Requirements', count: -1, icon: 'pi pi-check-square' },
+      { label: 'Ideas', type: 'Ideas', count: -1, icon: 'pi pi-lightbulb' },
       { label: 'Stakeholders', type: 'Stakeholders', count: project.stakeholderCount, icon: 'pi pi-users' },
       { label: 'Goals', type: 'Goals', count: project.goalCount, icon: 'pi pi-flag' },
       { label: 'Stories', type: 'Stories', count: project.storyCount, icon: 'pi pi-book' },

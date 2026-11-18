@@ -11,592 +11,491 @@
  *
  * Requel is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  *
  * You should have received a copy of the GNU General Public License
  * along with Requel. If not, see <http://www.gnu.org/licenses/>.
  *
  */
-import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, OnDestroy, OnInit, signal, ViewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, OnInit, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { NgIf, NgTemplateOutlet } from '@angular/common';
 import { DatePipe } from '@angular/common';
-import { PageHeaderComponent } from '../../shared/page-header';
-import { AppCardComponent } from '../../shared/app-card';
-import { ActivatedRoute, Router } from '@angular/router';
-import { DirtyCheckable } from '../../core/dirty-check.guard';
-import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
+import { HttpErrorResponse } from '@angular/common/http';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { FormControl, FormGroup, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ButtonModule } from 'primeng/button';
 import { TextareaModule } from 'primeng/textarea';
-import { FileUploadModule } from 'primeng/fileupload';
-import { SubmitErrorComponent } from '../../shared/app-submit-error';
-import { UpdateBannerComponent } from '../../shared/app-update-banner';
-import { AnnouncerService } from '../../core/announcer.service';
+import { InputTextModule } from 'primeng/inputtext';
+import { SelectModule } from 'primeng/select';
+import { TagModule } from 'primeng/tag';
 import { ConfirmDialogModule } from 'primeng/confirmdialog';
 import { ConfirmationService, MessageService } from 'primeng/api';
-import { CommandResult } from '../../models/command';
-import { BreakdownAction, BreakdownProposal, IdeaDto, ClarificationDto } from '../../models/requirement';
-import { RequirementService } from '../../core/requirement.service';
-import { CommandService, isNetworkError } from '../../core/command.service';
-import { ProjectService } from '../../core/project.service';
-import { PermissionService } from '../../core/permission.service';
-import { EventStreamService } from '../../core/event-stream.service';
-import { AnnotationsSectionComponent } from '../../shared/annotations-section';
-import { SourcesSectionComponent } from '../../shared/sources-section';
+import { PageHeaderComponent } from '../../shared/page-header';
+import { AppCardComponent } from '../../shared/app-card';
+import { SubmitErrorComponent } from '../../shared/app-submit-error';
 import { AppFieldComponent, AppFieldControlDirective } from '../../shared/app-field';
 import { LoadingStateComponent } from '../../shared/loading-state';
 import { ErrorStateComponent } from '../../shared/error-state';
-import { AppFormWizardComponent, AppWizardStepComponent, WizardCommitRequest } from '../../shared/app-form-wizard';
-import { ARTIFACT_NAME_MAX_LENGTH } from '../../shared/validation-limits';
-import { SelectModule } from 'primeng/select';
-import { FormsModule } from '@angular/forms';
-import { TagModule } from 'primeng/tag';
-import { AppDataTableComponent } from '../../shared/app-data-table';
+import { SourcesSectionComponent } from '../../shared/sources-section';
+import { DirtyCheckable } from '../../core/dirty-check.guard';
+import { AnnouncerService } from '../../core/announcer.service';
+import { ProjectService } from '../../core/project.service';
+import { RequirementService } from '../../core/requirement.service';
+import { BreakdownAction, IdeaDto, IdeaStatus, getStatusLabel, getStatusSeverity } from '../../models/requirement';
 
-const STALE_VERSION_MESSAGE =
-  'This idea was changed elsewhere. Your copy has been refreshed — review the values and continue.';
+/** How often a generating idea is re-read, and for how long before the page stops asking. */
+export const POLL_INTERVAL_MS = 3000;
+export const POLL_LIMIT_MS = 10 * 60 * 1000;
 
+/** Where an idea is in its life, as this page shows it. */
+export type IdeaPhase = 'generating' | 'failed' | 'unavailable' | 'review' | 'awaiting' | 'complete';
+
+const IDEA_STATUS_LABELS: Record<IdeaStatus, string> = {
+  SUBMITTED: 'Submitted', CLARIFYING: 'Submitted', BREAKDOWN_REVIEW: 'In review', COMPLETE: 'Complete',
+};
+
+/**
+ * One page for an idea: the form that submits it (to a project, or creating the project), then
+ * the idea itself, which follows its AI generation without a refresh and, once the requirements
+ * are drafted, is where a product manager keeps, rejects or revises them.
+ *
+ * All state is in signals: the app is zoneless, so a plain field set after an await would not
+ * re-render.
+ */
 @Component({
   changeDetection: ChangeDetectionStrategy.OnPush,
   selector: 'app-idea-editor',
   standalone: true,
-  imports: [DatePipe, NgIf, PageHeaderComponent, AppCardComponent, ReactiveFormsModule, NgTemplateOutlet,
-            ButtonModule, TextareaModule, FileUploadModule,
-            SubmitErrorComponent, UpdateBannerComponent, ConfirmDialogModule,
-            AnnotationsSectionComponent, SourcesSectionComponent, AppFieldComponent, AppFieldControlDirective,
-            AppFormWizardComponent, AppWizardStepComponent,
-            LoadingStateComponent, ErrorStateComponent, SelectModule, FormsModule, TagModule, AppDataTableComponent],
+  imports: [DatePipe, RouterLink, ReactiveFormsModule, FormsModule, ButtonModule, TextareaModule, InputTextModule,
+            SelectModule, TagModule, ConfirmDialogModule, PageHeaderComponent, AppCardComponent,
+            SubmitErrorComponent, AppFieldComponent, AppFieldControlDirective, LoadingStateComponent,
+            ErrorStateComponent, SourcesSectionComponent],
   providers: [ConfirmationService],
   template: `
-    <div class="idea-editor" data-testid="idea-editor">
+    <div class="idea-page" data-testid="idea-editor">
       <div class="page-header">
-        <app-page-header [title]="isNew() ? 'New Idea' : ideaName()" />
+        <app-page-header [title]="title()" [eyebrow]="newProject() ? '' : projectName" />
         <div class="page-actions">
-          <p-button label="Back" icon="pi pi-arrow-left" severity="secondary" data-testid="idea-back"
-                    [outlined]="true" (onClick)="onBack()" />
-          @if (!isNew()) {
-            @if (canEdit()) {
-              <p-button label="Copy" icon="pi pi-copy" severity="secondary" data-testid="idea-copy"
-                        [outlined]="true" (onClick)="onCopy()" />
-            }
-            @if (canDelete()) {
-              <p-button label="Delete" icon="pi pi-trash" severity="danger" data-testid="idea-delete"
-                        [outlined]="true" (onClick)="onDelete()" />
-            }
+          <p-button label="Back" icon="pi pi-arrow-left" severity="secondary" [outlined]="true"
+                    data-testid="idea-back" (onClick)="onBack()" />
+          @if (idea()?.canDelete) {
+            <p-button label="Delete" icon="pi pi-trash" severity="danger" [outlined]="true"
+                      data-testid="idea-delete" [loading]="deleting()" (onClick)="onDelete()" />
           }
         </div>
       </div>
 
-      <app-submit-error [message]="errorMessage()" testid="idea-editor-error" [retryable]="retryable()" (retry)="onSave()" />
-      @if (updateAvailable()) {
-        <app-update-banner message="This idea was changed elsewhere. Your unsaved changes are preserved."
-                           testid="idea-update-banner"
-                           (reload)="reloadFromExternalChange()" (dismiss)="updateAvailable.set(false)" />
-      }
+      <app-submit-error [message]="takenName() ? null : errorMessage()" testid="idea-error" />
 
-      @if (loading()) {
+      @if (isNew()) {
         <app-card>
-          <app-loading-state label="Loading idea…" [lines]="4" testid="idea-editor-loading" />
-        </app-card>
-      } @else if (loadError()) {
-        <app-error-state [message]="loadError()!" testid="idea-editor-load-error" (retry)="retryLoad()" />
-      } @else if (isNew()) {
-        <app-form-wizard
-          [(activeKey)]="wizardStep"
-          navLabel="New idea steps"
-          (stepCommit)="onStepCommit($event)"
-          (cancelled)="onBack()"
-          (finished)="onWizardFinished()"
-          data-testid="idea-wizard"
-        >
-          <app-wizard-step key="details" label="Details" helper="Source text and optional file"
-                           [form]="detailsForm">
-            <ng-template>
-              <ng-container [ngTemplateOutlet]="detailsFields" />
-            </ng-template>
-          </app-wizard-step>
-
-          <app-wizard-step key="breakdown" label="AI Breakdown" helper="Review AI-generated requirements" [optional]="true">
-            <ng-template>
-              <ng-container [ngTemplateOutlet]="breakdownSection" />
-            </ng-template>
-          </app-wizard-step>
-        </app-form-wizard>
-      } @else {
-        <app-card>
-          <ng-container [ngTemplateOutlet]="detailsFields" />
-
-          <div class="form-actions">
-            @if (canEdit() && idea()?.status === 'SUBMITTED') {
-              <p-button label="Save" icon="pi pi-check" data-testid="idea-save"
-                        [disabled]="!canSave()" [loading]="saving()" (onClick)="onSave()" />
+          <form [formGroup]="form" (ngSubmit)="onSubmit()" class="idea-form" data-testid="idea-form">
+            @if (newProject()) {
+              <app-field label="New project name" [control]="form.controls.projectName" [divider]="false"
+                         [errorMessages]="{ required: 'A project name is required.' }" [submitted]="submitted()">
+                <input appFieldControl pInputText [formControl]="form.controls.projectName"
+                       placeholder="Name for the new project" data-testid="idea-project-name" />
+              </app-field>
+              @if (takenName(); as taken) {
+                <p class="name-taken" role="alert" data-testid="idea-name-taken">
+                  A project named “{{ taken }}” already exists.
+                  <a [routerLink]="['/projects', taken]">Open it</a> or choose another name.
+                </p>
+              }
             }
+            <app-field label="Idea" [control]="form.controls.sourceText" [divider]="false"
+                       helper="Describe what you want built. Requel's AI drafts requirements from it for you to review."
+                       [errorMessages]="sourceTextErrors" [submitted]="submitted()">
+              <textarea appFieldControl pTextarea [formControl]="form.controls.sourceText" rows="8"
+                        [autoResize]="true" placeholder="Describe the idea…" data-testid="idea-source-text"></textarea>
+            </app-field>
+            <app-field label="Attach a file (optional)" helper=".txt or .md, up to 10 MB; its text is added to the idea."
+                       [divider]="false">
+              <input type="file" accept=".txt,.md" data-testid="idea-file" (change)="onFileSelected($event)" />
+            </app-field>
+            <div class="form-actions">
+              <p-button type="button" label="Cancel" severity="secondary" [outlined]="true"
+                        [disabled]="submitting()" (onClick)="onBack()" />
+              <p-button type="submit" [label]="newProject() ? 'Create project' : 'Submit idea'"
+                        icon="pi pi-send" [loading]="submitting()" data-testid="idea-submit" />
+            </div>
+          </form>
+        </app-card>
+      } @else if (loading()) {
+        <app-card><app-loading-state label="Loading idea…" [lines]="4" testid="idea-loading" /></app-card>
+      } @else if (loadError()) {
+        <app-error-state [message]="loadError()!" testid="idea-load-error" (retry)="load()" />
+      } @else if (idea(); as i) {
+        <app-card>
+          <div class="idea-meta">
+            <p-tag [value]="statusLabel(i.status)" [severity]="i.status === 'COMPLETE' ? 'success' : 'info'" />
+            <span>{{ i.createdBy ?? 'Unknown' }} · {{ i.createdAt | date:'medium' }}</span>
           </div>
+          <p class="idea-text" data-testid="idea-text">{{ i.sourceText }}</p>
         </app-card>
 
-        <!-- Clarifications (UC-02) -->
-        <app-card *ngIf="idea()?.status === 'CLARIFYING'" class="clarifications-card">
-          <h2 class="rq-section-title">Clarifications Needed</h2>
-          @for (c of clarifications(); track c.id) {
-            <div class="clarification-item">
-              <div class="clarification-question">{{ c.question }}</div>
-              <div class="clarification-answer" *ngIf="c.answer">
-                <strong>Answer:</strong> {{ c.answer }}
-                <span class="answered-by"> by {{ c.answeredBy }} · {{ c.answeredAt | date:'short' }}</span>
+        <app-card data-testid="idea-phase" [attr.data-phase]="phase()">
+          @switch (phase()) {
+            @case ('generating') {
+              <div class="phase-row">
+                @if (!pollTimedOut()) {
+                  <i class="pi pi-spin pi-spinner phase-spinner" aria-hidden="true"></i>
+                  <p>Generating requirements from this idea. This page updates when they are ready.</p>
+                } @else {
+                  <p>Still generating. Check back in a moment.</p>
+                  <p-button label="Refresh" icon="pi pi-refresh" [outlined]="true" (onClick)="load()" />
+                }
               </div>
-              <div class="clarification-actions" *ngIf="!c.answer && canAnswerClarifications()">
-                <textarea pTextarea [(ngModel)]="clarificationAnswers[c.id]" rows="2" placeholder="Your answer..."></textarea>
-                <p-button label="Submit Answer" icon="pi pi-send" size="small"
-                          (onClick)="submitClarificationAnswer(c.id)" />
-                <p-button label="Answer: Unknown" severity="secondary" [outlined]="true" size="small"
-                          (onClick)="submitClarificationAnswer(c.id, true)" />
+            }
+            @case ('failed') {
+              <p class="phase-error" data-testid="idea-generation-error">
+                Requirements could not be generated: {{ i.generation?.error || 'unknown error' }}
+              </p>
+              @if (i.generation?.retryable) {
+                <p-button label="Try again" icon="pi pi-refresh" data-testid="idea-retry"
+                          [loading]="retrying()" (onClick)="onRetry()" />
+              }
+            }
+            @case ('unavailable') {
+              <p>AI generation is not available for this idea, so no requirements were drafted.</p>
+            }
+            @case ('awaiting') {
+              <p>{{ requirementCount() }} draft requirements are waiting for a product manager's review.</p>
+            }
+            @case ('complete') {
+              <p>Review complete.</p>
+            }
+            @case ('review') {
+              <h2 class="rq-section-title">Review the drafted requirements</h2>
+              <p class="text-muted">Keep, reject or revise each one. Feedback is optional.</p>
+              <p-button label="Reject all" severity="secondary" [outlined]="true" size="small"
+                        [disabled]="submittingBreakdown()" (onClick)="rejectAll()" />
+              @for (req of derivedRequirements(); track req.id) {
+                <div class="breakdown-item" data-testid="idea-breakdown-item">
+                  <div class="breakdown-header">
+                    <span class="req-id">{{ req.requirementId }}</span>
+                    <p-select [(ngModel)]="breakdownDecisions[req.id]" [options]="breakdownActions" optionValue="value"
+                              [ariaLabel]="'Decision for ' + req.requirementId" placeholder="Choose"
+                              [disabled]="submittingBreakdown()" [style]="{ width: '9rem' }" />
+                  </div>
+                  <div class="breakdown-text">{{ req.shallText }}</div>
+                  @if (breakdownDecisions[req.id] === 'REVISE') {
+                    <textarea pTextarea [(ngModel)]="revisedTexts[req.id]" [disabled]="submittingBreakdown()"
+                              [attr.aria-label]="'Revised statement for ' + req.requirementId" rows="2"
+                              placeholder="Revised shall statement…"></textarea>
+                  }
+                  <label [for]="'feedback-' + req.id">Feedback (optional)</label>
+                  <textarea pTextarea [id]="'feedback-' + req.id" [(ngModel)]="feedback[req.id]"
+                            [disabled]="submittingBreakdown()" rows="2"></textarea>
+                </div>
+              }
+              <div class="form-actions">
+                <p-button label="Submit review" icon="pi pi-check" severity="success" data-testid="idea-submit-review"
+                          [disabled]="!canSubmitBreakdown()" [loading]="submittingBreakdown()"
+                          (onClick)="confirmBreakdownReview()" />
               </div>
-            </div>
+            }
           }
         </app-card>
 
-        <!-- Breakdown Review (UC-03) -->
-        <app-card *ngIf="idea()?.canReviewBreakdown" class="breakdown-card">
-          <h2 class="rq-section-title">Review AI Breakdown</h2>
-          <p class="text-muted">Review each proposed requirement. Choose Keep, Reject, or Revise.</p>
-          <p-button label="Reject all" severity="secondary" [outlined]="true"
-                    [disabled]="submittingBreakdown()" (onClick)="rejectAll()" />
-          @for (req of derivedRequirements(); track req.id) {
-            <div class="breakdown-item">
-              <div class="breakdown-header">
-                <span class="breakdown-id">{{ req.requirementId }}</span>
-                <p-select [(ngModel)]="breakdownDecisions[req.id]" [options]="breakdownActions" optionValue="value"
-                          [ariaLabel]="'Decision for ' + req.requirementId" placeholder="Choose action"
-                          [disabled]="submittingBreakdown()"
-                          [style]="{ width: '10rem' }" />
-              </div>
-              <div class="breakdown-text">{{ req.shallText }}</div>
-              <div class="breakdown-revised" *ngIf="breakdownDecisions[req.id] === 'REVISE'">
-                <textarea pTextarea [(ngModel)]="revisedTexts[req.id]" [disabled]="submittingBreakdown()"
-                          [attr.aria-label]="'Revised statement for ' + req.requirementId" rows="2" placeholder="Revised shall statement..."></textarea>
-              </div>
-              <label [for]="'feedback-' + req.id">Feedback (optional)</label>
-              <textarea pTextarea [id]="'feedback-' + req.id" [(ngModel)]="feedback[req.id]"
-                        [disabled]="submittingBreakdown()" rows="2"></textarea>
+        @if (phase() !== 'review' && derivedRequirements().length) {
+          <app-card>
+            <div class="requirements-header">
+              <h2 class="rq-section-title">Requirements from this idea</h2>
+              <a [routerLink]="['/projects', projectName, 'requirements']">All project requirements</a>
             </div>
-          }
-          <div class="form-actions">
-            <p-button label="Submit Breakdown Review" icon="pi pi-check" severity="success"
-                      (onClick)="confirmBreakdownReview()" [disabled]="!canSubmitBreakdown()" [loading]="submittingBreakdown()" />
-          </div>
-        </app-card>
-
-        <!-- Derived Requirements List -->
-        <app-card *ngIf="derivedRequirements().length" class="derived-card">
-          <h2 class="rq-section-title">Derived Requirements</h2>
-          <app-data-table
-            [value]="derivedRequirements()"
-            [columns]="derivedColumns"
-            [paginator]="true"
-            [rows]="10"
-            [showToolbar]="false"
-            [defaultActions]="false"
-            [rowClickable]="true"
-            [dataKey]="'id'"
-            [testid]="'idea-derived'"
-            (rowClick)="onDerivedClick($event)"
-          >
-            <ng-template #row let-r>
-              <td>{{ r.requirementId }}</td>
-              <td class="req-text-cell"><div class="req-shall-text">{{ r.shallText }}</div></td>
-              <td><p-tag [value]="r.status" [severity]="getStatusSeverity(r.status)" /></td>
-            </ng-template>
-          </app-data-table>
-        </app-card>
-
-        <ng-container [ngTemplateOutlet]="breakdownSection" />
-
-        @if (ideaId != null) {
-          <app-annotations-section
-            [projectName]="projectName"
-            entityType="Idea"
-            [entityId]="ideaId"
-            />
-            <app-sources-section
-              [projectName]="projectName"
-              entityType="Idea"
-              [entityId]="ideaId"
-              />
+            <ul class="requirement-rows" data-testid="idea-requirements">
+              @for (req of derivedRequirements(); track req.id) {
+                <li>
+                  <a class="req-id" [routerLink]="['/projects', projectName, 'requirements', req.id]">{{ req.requirementId }}</a>
+                  <span class="req-text">{{ req.shallText }}</span>
+                  <p-tag [value]="requirementStatusLabel(req.status)" [severity]="requirementStatusSeverity(req.status)" />
+                </li>
+              }
+            </ul>
+          </app-card>
         }
+
+        <!-- Notes/issues are not shown: Idea and Requirement are not registered annotatable types
+             (ProjectAnnotatableRegistryConfiguration), so the API refuses them. -->
+        <app-sources-section [projectName]="projectName" entityType="Idea" [entityId]="i.id" />
       }
 
       <p-confirmDialog />
-
-      <!-- Shared templates -->
-      <ng-template #detailsFields>
-        <app-field label="Source Text" [control]="detailsForm.controls.sourceText" [divider]="false"
-                   [errorMessages]="sourceTextErrors" [submitted]="submitted()">
-          <textarea appFieldControl pTextarea [formControl]="detailsForm.controls.sourceText" rows="8" [autoResize]="true"
-                    placeholder="Describe the requirement idea..." data-testid="idea-source-text"></textarea>
-        </app-field>
-
-        <app-field label="Attach File (optional)" helper="Max 10 MB: .txt, .docx, .pdf" [divider]="false"
-                   [submitted]="submitted()">
-          <p-fileUpload #fileUpload chooseLabel="Choose" [maxFileSize]="10000000"
-                        accept=".txt,.docx,.pdf" [auto]="false" [showUploadButton]="false"
-                        (onSelect)="onFileSelect($event)" data-testid="idea-file-upload" />
-          @if (selectedFile()) {
-            <div class="file-info">{{ selectedFile()!.name }} ({{ formatFileSize(selectedFile()!.size) }})</div>
-          }
-        </app-field>
-      </ng-template>
-
-      <ng-template #breakdownSection>
-        <app-card>
-          <h3 class="rq-section-title">AI Breakdown</h3>
-          @if (idea()?.status === 'SUBMITTED' && idea()?.generationId) {
-            <p class="text-muted">Idea submitted for generation.</p>
-            <p-button label="Check for proposals" (onClick)="retryLoad()" />
-          } @else if (idea()?.status === 'SUBMITTED') {
-            <p class="text-muted">Idea saved. AI generation was not started.</p>
-          } @else if (idea()?.status === 'CLARIFYING') {
-            <p class="text-muted">Run AI decomposition to generate draft requirements.</p>
-            <p-button label="Run Decomposition" icon="pi pi-magic" severity="info"
-                      (onClick)="runDecomposition()" [loading]="decomposing()" />
-          } @else if (idea()?.status === 'BREAKDOWN_REVIEW') {
-            <p class="text-muted">Awaiting product manager review.</p>
-            @if (isNew() && idea()?.canReviewBreakdown) {
-              <p-button label="Open review" (onClick)="onWizardFinished()" />
-            }
-          } @else if (idea()?.status === 'COMPLETE') {
-            <p class="text-muted">Breakdown review complete.</p>
-          }
-        </app-card>
-      </ng-template>
     </div>
   `,
   styles: [`
     .page-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; }
     .page-actions { display: flex; gap: 0.5rem; }
-    .form-actions { margin-top: 1rem; }
-    .clarifications-card { margin-top: 1.5rem; }
-    .clarification-item { border: 1px solid var(--p-content-border-color); border-radius: var(--rq-radius-md); padding: 1rem; margin-bottom: 0.75rem; }
-    .clarification-question { font-weight: 600; margin-bottom: 0.5rem; }
-    .clarification-answer { color: var(--p-text-secondary-color); }
-    .answered-by { font-size: 0.8rem; color: var(--p-text-muted-color); margin-left: 0.5rem; }
-    .clarification-actions { display: flex; gap: 0.5rem; margin-top: 0.5rem; flex-wrap: wrap; }
-    .breakdown-card { margin-top: 1.5rem; }
-    .breakdown-item { border: 1px solid var(--p-content-border-color); border-radius: var(--rq-radius-md); padding: 1rem; margin-bottom: 0.75rem; }
+    .idea-form { display: flex; flex-direction: column; gap: 1rem; }
+    .form-actions { display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 1rem; }
+    app-card + app-card { display: block; margin-top: 1rem; }
+    .idea-meta { display: flex; gap: 0.75rem; align-items: center; color: var(--p-text-muted-color); font-size: 0.875rem; }
+    .idea-text { white-space: pre-wrap; margin: 0.75rem 0 0; }
+    .phase-row { display: flex; gap: 1rem; align-items: center; }
+    .phase-spinner { font-size: 1.5rem; color: var(--p-primary-color); }
+    .phase-error, .name-taken { color: var(--p-red-600); }
+    .name-taken { margin: -0.5rem 0 0; font-size: 0.875rem; }
+    .text-muted { color: var(--p-text-muted-color); }
+    .breakdown-item { border: 1px solid var(--p-content-border-color); border-radius: var(--rq-radius-md); padding: 1rem; margin-top: 0.75rem; }
     .breakdown-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem; }
-    .breakdown-id { font-family: monospace; font-weight: 600; color: var(--p-primary-color); }
     .breakdown-text { font-style: italic; color: var(--p-text-secondary-color); }
     .breakdown-item label { display: block; margin-top: 0.75rem; }
-    .breakdown-item textarea { width: 100%; }
-    .breakdown-revised { margin-top: 0.5rem; }
-    .derived-card { margin-top: 1.5rem; }
-    .req-text-cell { max-width: 40rem; }
-    .req-shall-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.875rem; }
-    .file-info { margin-top: 0.5rem; font-size: 0.85rem; color: var(--p-text-secondary-color); }
-    .text-muted { color: var(--p-text-muted-color); }
+    .breakdown-item textarea { width: 100%; margin-top: 0.5rem; }
+    .req-id { font-family: monospace; font-weight: 600; color: var(--p-primary-color); }
+    .requirements-header { display: flex; justify-content: space-between; align-items: baseline; }
+    .requirement-rows { list-style: none; padding: 0; margin: 0.5rem 0 0; }
+    .requirement-rows li { display: flex; gap: 0.75rem; align-items: center; padding: 0.5rem 0;
+      border-top: 1px solid var(--p-content-border-color); }
+    .req-text { flex: 1; font-size: 0.875rem; }
   `]
 })
-export class IdeaEditorComponent implements OnInit, OnDestroy, DirtyCheckable {
+export class IdeaEditorComponent implements OnInit, DirtyCheckable {
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly requirementService = inject(RequirementService);
-  private readonly commandService = inject(CommandService);
   private readonly projectService = inject(ProjectService);
-  private readonly permissionService = inject(PermissionService);
-  private readonly eventStreamService = inject(EventStreamService);
   private readonly announcer = inject(AnnouncerService);
   private readonly messageService = inject(MessageService);
   private readonly confirmationService = inject(ConfirmationService);
   private readonly destroyRef = inject(DestroyRef);
 
-  isNew = signal(true);
-  ideaName = signal('');
-  idea = signal<IdeaDto | null>(null);
-  errorMessage = signal<string | null>(null);
-  retryable = signal(false);
-  loading = signal(true);
-  loadError = signal<string | null>(null);
-  saving = signal(false);
-  submitted = signal(false);
-  updateAvailable = signal(false);
-  clarifications = signal<ClarificationDto[]>([]);
-  derivedRequirements = computed(() => this.idea()?.derivedRequirements ?? []);
-  clarificationAnswers: Record<number, string> = {};
+  readonly isNew = signal(true);
+  readonly newProject = signal(false);
+  readonly idea = signal<IdeaDto | null>(null);
+  readonly loading = signal(false);
+  readonly loadError = signal<string | null>(null);
+  readonly errorMessage = signal<string | null>(null);
+  readonly submitted = signal(false);
+  readonly submitting = signal(false);
+  readonly selectedFile = signal<File | null>(null);
+  readonly pollTimedOut = signal(false);
+  readonly retrying = signal(false);
+  readonly deleting = signal(false);
+  readonly submittingBreakdown = signal(false);
+  /** The project name the server said is taken; cleared as soon as the name is edited. */
+  readonly takenName = signal<string | null>(null);
+
+  readonly derivedRequirements = computed(() => this.idea()?.derivedRequirements ?? []);
+  readonly requirementCount = computed(() => this.derivedRequirements().length);
+  readonly title = computed(() => {
+    if (this.isNew()) return this.newProject() ? 'New project from an idea' : 'New idea';
+    const idea = this.idea();
+    return idea ? idea.externalId ?? 'Idea #' + idea.id : 'Idea';
+  });
+  readonly phase = computed<IdeaPhase | null>(() => {
+    const idea = this.idea();
+    if (!idea) return null;
+    if (idea.status === 'BREAKDOWN_REVIEW') return idea.canReviewBreakdown ? 'review' : 'awaiting';
+    if (idea.status === 'COMPLETE') return 'complete';
+    const generation = idea.generation;
+    if (idea.status !== 'SUBMITTED' || !generation) return 'unavailable';
+    if (generation.status === 'FAILED' || generation.status === 'SKIPPED') return 'failed';
+    return 'generating';
+  });
+
+  // Review inputs, bound with ngModel; DOM events re-render them.
   breakdownDecisions: Record<number, BreakdownAction> = {};
   feedback: Record<number, string> = {};
   revisedTexts: Record<number, string> = {};
-  decomposing = signal(false);
-  submittingBreakdown = signal(false);
-  selectedFile = signal<File | null>(null);
-
   readonly breakdownActions = [
     { label: 'Keep', value: 'KEEP' },
     { label: 'Reject', value: 'REJECT' },
     { label: 'Revise', value: 'REVISE' },
   ];
 
+  readonly form = new FormGroup({
+    projectName: new FormControl('', { nonNullable: true }),
+    sourceText: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.minLength(10)] }),
+  });
+  readonly sourceTextErrors = {
+    required: 'Describe the idea.',
+    minlength: 'The idea needs at least 10 characters.',
+  };
+
   projectName = '';
   ideaId: number | null = null;
-  private version: number | null = null;
-  private sseBound = false;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollStartedAt = 0;
 
-  readonly detailsForm = new FormGroup({
-    sourceText: new FormControl('', { validators: [Validators.required], nonNullable: true }),
-  });
-
-  readonly sourceTextErrors = { required: 'Source text is required.' };
-
-  wizardStep = 'details';
-
-  readonly derivedColumns: any[] = [
-    { field: 'requirementId', header: 'ID', sortable: true },
-    { field: 'shallText', header: 'Shall Statement', sortable: false },
-    { field: 'status', header: 'Status', sortable: true },
-  ];
-
-  readonly canEdit = computed(() => this.permissionService.canEdit('Idea'));
-  readonly canDelete = computed(() => this.permissionService.canDelete('Idea'));
-  readonly canAnswerClarifications = computed(() => this.permissionService.canEdit('Idea'));
+  constructor() {
+    this.destroyRef.onDestroy(() => this.stopPolling());
+    this.form.controls.projectName.valueChanges.pipe(takeUntilDestroyed())
+      .subscribe(() => this.takenName.set(null));
+  }
 
   ngOnInit(): void {
-    this.route.paramMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(async params => {
-      this.projectName = params.get('name') ?? '';
-      const idParam = params.get('ideaId') ?? '';
-      const newIsNew = this.route.snapshot.routeConfig?.path === 'new' || idParam === 'new';
-
+    this.route.paramMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(params => {
+      this.stopPolling();
       this.clearReviewInputs();
-      if (newIsNew) {
+      this.errorMessage.set(null);
+      this.projectName = params.get('name') ?? '';
+      const idParam = params.get('ideaId');
+      this.newProject.set(this.route.snapshot.data?.['newProject'] === true);
+      this.form.controls.projectName.setValidators(this.newProject() ? [Validators.required] : []);
+      this.form.controls.projectName.updateValueAndValidity();
+      if (idParam == null || idParam === 'new') {
         this.isNew.set(true);
         this.idea.set(null);
         this.ideaId = null;
-        this.version = null;
-        this.wizardStep = 'details';
         this.submitted.set(false);
-        this.detailsForm.reset({ sourceText: '' });
-        this.loading.set(false);
-        this.loadError.set(null);
+        this.form.reset();
+        return;
       }
-
-      await this.permissionService.loadForProject(this.projectName);
-
-      if (!newIsNew) {
-        this.isNew.set(false);
-        this.ideaId = +idParam;
-        this.loadIdea();
-      }
+      this.isNew.set(false);
+      this.ideaId = +idParam;
+      void this.load();
     });
   }
 
   hasUnsavedChanges(): boolean {
-    return this.detailsForm.dirty || Object.keys(this.breakdownDecisions).length > 0
+    return (this.isNew() && this.form.dirty && !this.submitting())
+      || Object.keys(this.breakdownDecisions).length > 0
       || Object.values(this.feedback).some(text => !!text);
   }
+
+  // ---- loading and polling ----------------------------------------------
+
+  /** Read the idea; while it is generating, read it again every few seconds. */
+  async load(showSkeleton = true): Promise<void> {
+    if (this.ideaId == null) return;
+    this.stopPolling();
+    if (showSkeleton) {
+      this.loading.set(true);
+      this.loadError.set(null);
+      this.pollTimedOut.set(false);
+      this.pollStartedAt = Date.now();
+    }
+    try {
+      this.applyIdea(await this.requirementService.getIdea(this.projectName, this.ideaId));
+    } catch {
+      if (showSkeleton) this.loadError.set('Failed to load the idea.');
+      else this.schedulePoll(); // a missed poll is retried, not shown
+    } finally {
+      this.loading.set(false);
+    }
+  }
+
+  private applyIdea(idea: IdeaDto): void {
+    const wasGenerating = this.phase() === 'generating';
+    this.idea.set(idea);
+    if (this.phase() === 'generating') {
+      this.schedulePoll();
+    } else if (wasGenerating) {
+      this.announcer.announce(this.phase() === 'failed'
+        ? 'Requirement generation failed.' : 'The requirements are ready.');
+    }
+  }
+
+  private schedulePoll(): void {
+    if (Date.now() - this.pollStartedAt >= POLL_LIMIT_MS) {
+      this.pollTimedOut.set(true);
+      return;
+    }
+    this.pollTimer = setTimeout(() => void this.load(false), POLL_INTERVAL_MS);
+  }
+
+  private stopPolling(): void {
+    if (this.pollTimer != null) clearTimeout(this.pollTimer);
+    this.pollTimer = null;
+  }
+
+  // ---- submitting ---------------------------------------------------------
+
+  onFileSelected(event: Event): void {
+    this.selectedFile.set((event.target as HTMLInputElement).files?.[0] ?? null);
+  }
+
+  async onSubmit(): Promise<void> {
+    this.submitted.set(true);
+    if (this.form.invalid) {
+      this.form.markAllAsTouched();
+      return;
+    }
+    if (this.submitting()) return;
+    this.submitting.set(true);
+    this.errorMessage.set(null);
+    try {
+      const { projectName, sourceText } = this.form.getRawValue();
+      const file = this.selectedFile();
+      let project = this.projectName;
+      let idea: IdeaDto;
+      if (this.newProject()) {
+        project = projectName.trim();
+        idea = await this.requirementService.submitIdeaNewProject(project, sourceText, file);
+      } else {
+        idea = await this.requirementService.submitIdea(project, sourceText, file);
+      }
+      this.projectService.notifyTreeChanged();
+      this.form.markAsPristine();
+      await this.router.navigate(['/projects', project, 'ideas', idea.id]);
+    } catch (e) {
+      if (this.newProject() && e instanceof HttpErrorResponse && e.status === 409) {
+        this.takenName.set(this.form.controls.projectName.value.trim());
+      }
+      this.errorMessage.set(messageFor(e, 'The idea could not be submitted.'));
+    } finally {
+      this.submitting.set(false);
+    }
+  }
+
+  // ---- retry and delete ---------------------------------------------------
+
+  async onRetry(): Promise<void> {
+    if (this.ideaId == null) return;
+    this.retrying.set(true);
+    this.errorMessage.set(null);
+    try {
+      const idea = await this.requirementService.retryIdeaGeneration(this.projectName, this.ideaId);
+      this.pollTimedOut.set(false);
+      this.pollStartedAt = Date.now();
+      this.applyIdea(idea);
+    } catch (e) {
+      this.errorMessage.set(messageFor(e, 'The generation could not be restarted.'));
+    } finally {
+      this.retrying.set(false);
+    }
+  }
+
+  onDelete(): void {
+    const idea = this.idea();
+    if (!idea) return;
+    const count = this.requirementCount();
+    this.confirmationService.confirm({
+      header: 'Delete idea?',
+      message: count
+        ? `This also deletes its ${count} draft requirement${count === 1 ? '' : 's'}.`
+        : 'This idea will be deleted.',
+      acceptLabel: 'Delete',
+      rejectLabel: 'Cancel',
+      accept: () => void this.deleteIdea(idea),
+    });
+  }
+
+  private async deleteIdea(idea: IdeaDto): Promise<void> {
+    this.deleting.set(true);
+    this.errorMessage.set(null);
+    try {
+      await this.requirementService.deleteIdea(this.projectName, idea.id, idea.version);
+      this.stopPolling();
+      this.clearReviewInputs();
+      this.projectService.notifyTreeChanged();
+      this.messageService.add({ severity: 'success', summary: 'Idea deleted' });
+      await this.router.navigate(['/projects', this.projectName, 'ideas']);
+    } catch (e) {
+      this.errorMessage.set(messageFor(e, 'The idea could not be deleted.'));
+    } finally {
+      this.deleting.set(false);
+    }
+  }
+
+  // ---- breakdown review ---------------------------------------------------
 
   private clearReviewInputs(): void {
     this.breakdownDecisions = {};
     this.revisedTexts = {};
     this.feedback = {};
-  }
-
-  ngOnDestroy(): void {
-    if (this.ideaId) {
-      void this.eventStreamService.removeSubscription('Idea', this.ideaId);
-    }
-  }
-
-  private showError(message: string | null): void {
-    this.errorMessage.set(message);
-    this.retryable.set(false);
-  }
-
-  async reloadFromExternalChange(): Promise<void> {
-    this.updateAvailable.set(false);
-    this.detailsForm.markAsPristine();
-    this.clearReviewInputs();
-    await this.loadIdea(false);
-    this.announcer.announce('Idea reloaded.');
-  }
-
-  retryLoad(): void {
-    void this.loadIdea();
-  }
-
-  private async loadIdea(skeleton = true): Promise<void> {
-    if (skeleton) { this.loading.set(true); this.loadError.set(null); }
-    try {
-      const idea = await this.requirementService.getIdea(this.projectName, this.ideaId!);
-      this.idea.set(idea);
-      this.version = idea.version;
-      // Clarifications are not in the current IdeaDto model - using empty array
-      this.clarifications.set([]);
-      if (!this.hasUnsavedChanges()) {
-        this.ideaName.set(idea.externalId ?? 'Idea #' + idea.id);
-        this.detailsForm.reset({ sourceText: idea.sourceText });
-      }
-    } catch {
-      if (skeleton) this.loadError.set('Failed to load idea.');
-      else this.showError('Failed to load idea.');
-    } finally {
-      if (skeleton) this.loading.set(false);
-    }
-    if (this.ideaId && !this.sseBound) {
-      void this.eventStreamService.addSubscription('Idea', this.ideaId);
-      this.sseBound = true;
-      this.eventStreamService.events$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(envelope => {
-        if (envelope.targetType !== 'Idea' || envelope.targetId !== this.ideaId) return;
-        if (envelope.eventType === 'TargetDeleted') {
-          this.announcer.announce('This idea was deleted in another session.');
-          return;
-        }
-        const dirty = this.hasUnsavedChanges();
-        if (dirty) {
-          this.updateAvailable.set(true);
-          this.announcer.announce('This idea was changed elsewhere. Your unsaved changes are preserved.');
-        } else {
-          void this.loadIdea(false);
-          this.announcer.announceThrottled('Idea:' + this.ideaId, 'This idea was updated.');
-        }
-      });
-    }
-  }
-
-  canSave(): boolean {
-    return this.detailsForm.valid && this.detailsForm.dirty && !this.saving();
-  }
-
-  async onStepCommit(request: WizardCommitRequest): Promise<void> {
-    if (request.step.key !== 'details') { request.complete(); return; }
-    this.submitted.set(true);
-    const result = await this.saveDetails();
-    if (result.success) { request.complete(); return; }
-    if (await this.recoverFromStaleVersion(result)) { request.fail(STALE_VERSION_MESSAGE); return; }
-    request.fail(result.error ?? 'Save failed.');
-  }
-
-  onWizardFinished(): void {
-    if (this.ideaId != null) {
-      this.router.navigate(['/projects', this.projectName, 'ideas', this.ideaId]);
-    } else { this.onBack(); }
-  }
-
-  private async saveDetails(): Promise<CommandResult<unknown>> {
-    this.saving.set(true);
-    this.showError(null);
-    try {
-      const { sourceText } = this.detailsForm.getRawValue();
-      const file = this.selectedFile();
-      let savedIdea: IdeaDto;
-      if (file) {
-        savedIdea = await this.requirementService.submitIdea(this.projectName, sourceText, file);
-      } else {
-        savedIdea = await this.requirementService.submitIdea(this.projectName, sourceText);
-      }
-
-      const wasCreate = this.ideaId == null;
-      if (wasCreate) this.projectService.notifyTreeChanged();
-
-      if (savedIdea) {
-        this.ideaId = savedIdea.id;
-        this.version = savedIdea.version;
-        this.ideaName.set(savedIdea.externalId ?? 'Idea #' + savedIdea.id);
-      }
-      this.detailsForm.markAsPristine();
-      this.selectedFile.set(null);
-      this.messageService.add({ severity: 'success', summary: 'Saved', detail: 'Idea submitted.' });
-
-      if (wasCreate && this.ideaId != null) {
-        await this.loadIdea(false);
-      }
-      return { success: true, entityType: 'Idea', entity: savedIdea, error: null, violations: null };
-    } catch (e: any) {
-      return { success: false, entityType: 'Idea', entity: null, error: e.error?.message ?? 'Unexpected error', violations: null };
-    } finally {
-      this.saving.set(false);
-    }
-  }
-
-  private async recoverFromStaleVersion(result: CommandResult<unknown>): Promise<boolean> {
-    if (result.status !== 409 || this.ideaId == null) return false;
-    await this.loadIdea(false);
-    return true;
-  }
-
-  async onSave(): Promise<void> {
-    this.submitted.set(true);
-    if (this.detailsForm.invalid) { this.detailsForm.markAllAsTouched(); return; }
-    const result = await this.saveDetails();
-    if (result.success) return;
-    if (await this.recoverFromStaleVersion(result)) { this.showError(STALE_VERSION_MESSAGE); return; }
-    this.showError(result.error ?? 'Save failed.');
-    this.retryable.set(isNetworkError(result));
-  }
-
-  onFileSelect(event: any): void {
-    if (event.files?.length) this.selectedFile.set(event.files[0]);
-  }
-
-  formatFileSize(bytes: number): string {
-    if (bytes < 1024) return bytes + ' B';
-    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-  }
-
-  onCopy(): void {
-    this.confirmationService.confirm({
-      message: 'Create a copy of this idea?',
-      accept: async () => {
-        const result = await this.commandService.execute('CopyIdea', { projectName: this.projectName, ideaId: this.ideaId });
-        if (result.success && result.entity) {
-          this.projectService.notifyTreeChanged();
-          const copy = result.entity as IdeaDto;
-          this.router.navigate(['/projects', this.projectName, 'ideas', copy.id]);
-        } else { this.showError(result.error ?? 'Copy failed.'); }
-      }
-    });
-  }
-
-  onDelete(): void {
-    this.confirmationService.confirm({
-      message: 'Delete this idea?',
-      accept: async () => {
-        const result = await this.commandService.execute('DeleteIdea', { projectName: this.projectName, ideaId: this.ideaId, version: this.version });
-        if (result.success) {
-          this.projectService.notifyTreeChanged();
-          this.detailsForm.markAsPristine();
-          this.router.navigate(['/projects', this.projectName, 'ideas']);
-        } else { this.showError(result.error ?? 'Delete failed.'); }
-      }
-    });
-  }
-
-  async runDecomposition(): Promise<void> {
-    if (!this.ideaId) return;
-    this.decomposing.set(true);
-    try {
-      const result = await this.commandService.execute('DecomposeIdea', { projectName: this.projectName, ideaId: this.ideaId });
-      if (result.success) {
-        this.messageService.add({ severity: 'success', summary: 'Decomposition Complete', detail: 'AI breakdown generated. Review in the Breakdown step.' });
-        await this.loadIdea(false);
-      } else {
-        this.showError(result.error ?? 'Decomposition failed.');
-      }
-    } catch (e: any) {
-      this.showError('Decomposition failed: ' + (e.error?.message ?? e.message));
-    } finally {
-      this.decomposing.set(false);
-    }
-  }
-
-  async submitClarificationAnswer(clarificationId: number, unknown = false): Promise<void> {
-    const answer = unknown ? 'Unknown' : this.clarificationAnswers[clarificationId];
-    if (!answer?.trim() && !unknown) { alert('Please provide an answer.'); return; }
-    try {
-      await this.requirementService.answerClarification(this.projectName, clarificationId, answer);
-      this.messageService.add({ severity: 'success', summary: 'Answer Submitted', detail: 'Clarification answered.' });
-      await this.loadIdea(false);
-    } catch (e: any) {
-      this.showError('Failed to submit answer: ' + (e.error?.message ?? e.message));
-    }
   }
 
   rejectAll(): void {
@@ -615,7 +514,7 @@ export class IdeaEditorComponent implements OnInit, OnDestroy, DirtyCheckable {
     const counts: Record<BreakdownAction, number> = { KEEP: 0, REJECT: 0, REVISE: 0 };
     for (const { id } of this.derivedRequirements()) counts[this.breakdownDecisions[id]]++;
     this.confirmationService.confirm({
-      header: 'Submit breakdown review?',
+      header: 'Submit review?',
       message: `Keep ${counts.KEEP}, reject ${counts.REJECT}, revise ${counts.REVISE}. Submitting completes the idea.`,
       acceptLabel: 'Submit review',
       rejectLabel: 'Back to review',
@@ -627,7 +526,7 @@ export class IdeaEditorComponent implements OnInit, OnDestroy, DirtyCheckable {
     if (!this.ideaId || !this.canSubmitBreakdown()) return;
     this.submittingBreakdown.set(true);
     try {
-      this.showError(null);
+      this.errorMessage.set(null);
       const decisions = this.derivedRequirements().map(({ id, version }) => ({
         requirementId: id, version,
         action: this.breakdownDecisions[id],
@@ -637,29 +536,38 @@ export class IdeaEditorComponent implements OnInit, OnDestroy, DirtyCheckable {
       const result = await this.requirementService.reviewBreakdown(this.projectName, this.ideaId, decisions);
       this.clearReviewInputs();
       this.idea.set(result);
-      this.version = result.version;
-      this.messageService.add({ severity: 'success', summary: 'Breakdown review saved' });
-    } catch (e: any) {
-      this.showError('Breakdown review failed: ' + (e.error?.message ?? e.message));
+      this.messageService.add({ severity: 'success', summary: 'Review saved' });
+    } catch (e) {
+      this.errorMessage.set('Breakdown review failed: ' + messageFor(e, 'unexpected error'));
     } finally {
       this.submittingBreakdown.set(false);
     }
   }
 
-  onDerivedClick(req: BreakdownProposal): void {
-    this.router.navigate(['/projects', this.projectName, 'requirements', req.id]);
-  }
+  // ---- navigation and labels ----------------------------------------------
 
   onBack(): void {
-    this.router.navigate(['/projects', this.projectName]);
+    if (this.newProject()) void this.router.navigate(['/projects']);
+    else if (this.isNew()) void this.router.navigate(['/projects', this.projectName]);
+    else void this.router.navigate(['/projects', this.projectName, 'ideas']);
   }
 
-  getStatusSeverity(status: string): 'success' | 'info' | 'warn' | 'danger' | 'secondary' {
-    switch (status) {
-      case 'APPROVED': case 'PUBLISHED': return 'success';
-      case 'IN_REVIEW': return 'info';
-      case 'REJECTED': return 'danger';
-      default: return 'secondary';
-    }
+  statusLabel(status: IdeaStatus): string {
+    return IDEA_STATUS_LABELS[status] ?? status;
   }
+
+  requirementStatusLabel = getStatusLabel;
+  requirementStatusSeverity = getStatusSeverity;
+}
+
+/** A message fit to show for a failed request. */
+export function messageFor(error: unknown, fallback: string): string {
+  if (error instanceof HttpErrorResponse) {
+    if (error.status === 0) return 'Network error. Check your connection and try again.';
+    const message = (error.error as { message?: string } | null)?.message;
+    if (message) return message;
+    if (error.status === 403) return 'You do not have permission to do that.';
+    return `${fallback} (${error.status})`;
+  }
+  return error instanceof Error && error.message ? error.message : fallback;
 }
