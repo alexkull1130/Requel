@@ -40,7 +40,7 @@ import { ConfirmationService, MessageService } from 'primeng/api';
 import { CommandResult } from '../../models/command';
 import { RequirementDto, RequirementReviewDto, RequirementStatus, ReviewDepartment, ReviewResult,
          getStatusLabel, getStatusSeverity, getDepartmentLabel, REVIEW_DEPARTMENTS,
-         canPublish, getReviewResultLabel, getReviewResultSeverity } from '../../models/requirement';
+         canPublish, getReviewResultLabel, getReviewResultSeverity, isShallTextEditable } from '../../models/requirement';
 import { EntityReferenceDto } from '../../models/entity-reference';
 import { RequirementService } from '../../core/requirement.service';
 import { CommandService, isNetworkError } from '../../core/command.service';
@@ -132,7 +132,7 @@ const STALE_VERSION_MESSAGE =
           <ng-container [ngTemplateOutlet]="detailsFields" />
 
           <div class="form-actions">
-            @if (canEdit() && requirement()?.status === 'DRAFT') {
+            @if (canEdit() && isShallTextEditable(requirement()?.status)) {
               <p-button label="Save" icon="pi pi-check" data-testid="req-save"
                         [disabled]="!canSave()" [loading]="saving()" (onClick)="onSave()" />
             }
@@ -420,6 +420,7 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
   readonly allReviewsPassed = computed(() => this.requirement()?.allReviewsPassed ?? false);
   readonly canEdit = computed(() => this.permissionService.canEdit('Requirement'));
   readonly canDelete = computed(() => this.permissionService.canDelete('Requirement'));
+  readonly isShallTextEditable = isShallTextEditable;
 
   readonly comparisonColumns: any[] = [
     { field: 'existingRequirementRef.name', header: 'Existing Requirement', sortable: true },
@@ -587,6 +588,8 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
         this.requirementId = saved.id;
         this.version = saved.version;
         this.requirementName.set(saved.requirementId);
+        // A changed shall statement clears the reviews and returns the requirement to DRAFT.
+        if (!wasCreate) this.requirement.set(saved);
       }
       this.detailsForm.markAsPristine();
       this.messageService.add({ severity: 'success', summary: 'Saved', detail: 'Requirement saved.' });
@@ -609,9 +612,20 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
     return true;
   }
 
+  /** Saving a changed shall statement clears every department review, so confirm first when there are any. */
+  private confirmClearingReviews(): boolean {
+    const current = this.requirement();
+    const next = this.detailsForm.controls.shallText.value.trim();
+    if (!current || current.reviews.length === 0 || next === current.shallText.trim()) return true;
+    const count = current.reviews.length;
+    return confirm(`Saving a new shall statement clears ${count === 1 ? 'the department review' : `all ${count} department reviews`}`
+      + ' and returns this requirement to Draft. Continue?');
+  }
+
   async onSave(): Promise<void> {
     this.submitted.set(true);
     if (this.detailsForm.invalid) { this.detailsForm.markAllAsTouched(); return; }
+    if (!this.confirmClearingReviews()) return;
     const result = await this.saveDetails();
     if (result.success) return;
     if (await this.recoverFromStaleVersion(result)) { this.showError(STALE_VERSION_MESSAGE); return; }

@@ -32,7 +32,7 @@ import { PageHeaderComponent } from '../../shared/page-header';
 import { LoadingStateComponent } from '../../shared/loading-state';
 import { ErrorStateComponent } from '../../shared/error-state';
 import { RequirementService } from '../../core/requirement.service';
-import { RequirementDto, RequirementStatus, getStatusLabel, getStatusSeverity, REVIEW_DEPARTMENTS, getDepartmentLabel } from '../../models/requirement';
+import { RequirementDto, RequirementStatus, getStatusLabel, getStatusSeverity, REVIEW_DEPARTMENTS, getDepartmentLabel, isShallTextEditable } from '../../models/requirement';
 import { ProjectService } from '../../core/project.service';
 import { PermissionService } from '../../core/permission.service';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -171,7 +171,7 @@ export class RequirementListComponent implements OnInit {
     {
       label: 'Edit',
       icon: 'pi pi-pencil',
-      visible: (req) => this.canEdit() && req.status === 'DRAFT',
+      visible: (req) => this.canEdit() && isShallTextEditable(req.status),
       command: (req) => this.router.navigate(['/projects', this.projectName, 'requirements', req.id, 'edit'])
     },
     {

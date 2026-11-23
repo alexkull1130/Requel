@@ -10,17 +10,17 @@ import { ProjectService } from '../../core/project.service';
 import { PermissionService } from '../../core/permission.service';
 import { EventStreamService } from '../../core/event-stream.service';
 import { AnnouncerService } from '../../core/announcer.service';
-import { RequirementDto, RequirementStatus, ReviewDepartment } from '../../models/requirement';
+import { RequirementDto, RequirementReviewDto, RequirementStatus, ReviewDepartment } from '../../models/requirement';
 
 describe('Requirement review entry points', () => {
   function render(status: RequirementStatus, departments: ReviewDepartment[] = ['QUALITY'],
-                  canApproveOrReopen = false, allReviewsPassed = false) {
+                  canApproveOrReopen = false, allReviewsPassed = false, reviews: RequirementReviewDto[] = []) {
     TestBed.configureTestingModule({
       imports: [RequirementEditorComponent],
       providers: [
         provideRouter([]), provideNoopAnimations(),
         { provide: ActivatedRoute, useValue: { paramMap: EMPTY } },
-        { provide: RequirementService, useValue: {} },
+        { provide: RequirementService, useValue: { updateRequirement: vi.fn() } },
         { provide: CommandService, useValue: {} },
         { provide: ProjectService, useValue: {} },
         { provide: PermissionService, useValue: {
@@ -40,7 +40,7 @@ describe('Requirement review entry points', () => {
       id: 1, version: 0, requirementId: 'REQ-1', shallText: 'The system shall export reports.',
       status, ideaId: null, ideaName: null, jamaItemId: null, createdBy: 'author',
       createdAt: '2026-11-16T12:00:00Z', updatedAt: '2026-11-16T12:00:00Z',
-      reviews: [], allReviewsPassed, isApproved: status === 'APPROVED',
+      reviews, allReviewsPassed, isApproved: status === 'APPROVED',
       allowedReviewDepartments: departments, canApproveOrReopen,
       isPublished: status === 'PUBLISHED',
     } satisfies RequirementDto);
@@ -88,5 +88,84 @@ describe('Requirement review entry points', () => {
   it('lets a Product Manager reopen a rejected requirement', () => {
     const fixture = render('REJECTED', [], true);
     expect(fixture.nativeElement.querySelector('[data-testid="req-reopen"]')).not.toBeNull();
+  });
+
+  it.each<RequirementStatus>(['DRAFT', 'IN_REVIEW', 'REJECTED'])('offers Save while %s', status => {
+    const fixture = render(status);
+    expect(fixture.nativeElement.querySelector('[data-testid="req-save"]')).not.toBeNull();
+  });
+
+  it.each<RequirementStatus>(['APPROVED', 'PUBLISHED'])('hides Save while %s', status => {
+    const fixture = render(status);
+    expect(fixture.nativeElement.querySelector('[data-testid="req-save"]')).toBeNull();
+  });
+});
+
+describe('Saving a reviewed requirement', () => {
+  const review: RequirementReviewDto = {
+    id: 10, version: 0, department: 'QUALITY', result: 'PASSED', reviewer: 'quinn', reviewerRole: 'Quality',
+    comments: null, reviewedAt: '2026-11-16T12:00:00Z', createdAt: '2026-11-16T12:00:00Z', updatedAt: '2026-11-16T12:00:00Z',
+  };
+  const saved: RequirementDto = {
+    id: 1, version: 1, requirementId: 'REQ-1', shallText: 'The system shall export reports as PDF.',
+    status: 'DRAFT', ideaId: null, ideaName: null, jamaItemId: null, createdBy: 'author',
+    createdAt: '2026-11-16T12:00:00Z', updatedAt: '2026-11-17T12:00:00Z',
+    reviews: [], allReviewsPassed: false, isApproved: false,
+    allowedReviewDepartments: ['QUALITY'], canApproveOrReopen: false, isPublished: false,
+  };
+
+  function setUp() {
+    TestBed.configureTestingModule({
+      imports: [RequirementEditorComponent],
+      providers: [
+        provideRouter([]), provideNoopAnimations(),
+        { provide: ActivatedRoute, useValue: { paramMap: EMPTY } },
+        { provide: RequirementService, useValue: { updateRequirement: vi.fn().mockResolvedValue(saved) } },
+        { provide: CommandService, useValue: {} },
+        { provide: ProjectService, useValue: {} },
+        { provide: PermissionService, useValue: { canEdit: () => true, canDelete: () => true, getRoles: () => [] } },
+        { provide: EventStreamService, useValue: { removeSubscription: vi.fn().mockResolvedValue(undefined) } },
+        { provide: AnnouncerService, useValue: {} },
+        { provide: MessageService, useValue: { add: vi.fn() } },
+      ],
+    });
+    const component = TestBed.createComponent(RequirementEditorComponent).componentInstance;
+    component.isNew.set(false);
+    component.loading.set(false);
+    component.requirementId = 1;
+    component.requirement.set({ ...saved, version: 0, shallText: 'The system shall export reports.',
+      status: 'IN_REVIEW', reviews: [review] });
+    component.detailsForm.reset({ requirementId: 'REQ-1', shallText: 'The system shall export reports.' });
+    return { component, service: TestBed.inject(RequirementService) as unknown as { updateRequirement: ReturnType<typeof vi.fn> } };
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('does not save a changed shall statement when the user declines to clear reviews', async () => {
+    const { component, service } = setUp();
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    component.detailsForm.controls.shallText.setValue('The system shall export reports as PDF.');
+    await component.onSave();
+    expect(confirmSpy).toHaveBeenCalledOnce();
+    expect(service.updateRequirement).not.toHaveBeenCalled();
+  });
+
+  it('shows the cleared reviews and Draft status after the save is confirmed', async () => {
+    const { component, service } = setUp();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    component.detailsForm.controls.shallText.setValue('The system shall export reports as PDF.');
+    await component.onSave();
+    expect(service.updateRequirement).toHaveBeenCalledOnce();
+    expect(component.requirement()?.status).toBe('DRAFT');
+    expect(component.requirement()?.reviews).toEqual([]);
+  });
+
+  it('does not ask when only the requirement ID changes', async () => {
+    const { component, service } = setUp();
+    const confirmSpy = vi.spyOn(window, 'confirm');
+    component.detailsForm.controls.requirementId.setValue('REQ-9');
+    await component.onSave();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(service.updateRequirement).toHaveBeenCalledOnce();
   });
 });

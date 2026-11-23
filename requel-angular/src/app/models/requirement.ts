@@ -202,6 +202,15 @@ export function getReviewResultSeverity(result: ReviewResult): 'success' | 'warn
   return REVIEW_RESULT_OPTIONS.find(r => r.value === result)?.severity ?? 'secondary';
 }
 
+/**
+ * Whether the shall statement can still be edited in this status. APPROVED must be reopened first
+ * and PUBLISHED is final. Saving a changed statement clears every department review and returns
+ * the requirement to DRAFT.
+ */
+export function isShallTextEditable(status: RequirementStatus | null | undefined): boolean {
+  return status === 'DRAFT' || status === 'IN_REVIEW' || status === 'REJECTED';
+}
+
 /** Check if a user role can publish to Jama. */
 export function canPublish(userRoles: string[]): boolean {
   return userRoles.includes('Analyst') || userRoles.includes('ProductManager');
