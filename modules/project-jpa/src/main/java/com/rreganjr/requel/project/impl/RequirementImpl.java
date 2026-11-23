@@ -24,6 +24,11 @@ public class RequirementImpl implements Requirement {
     @ElementCollection @CollectionTable(name = "workflow_reviews", joinColumns = @JoinColumn(name = "requirement_id"))
     @MapKeyColumn(name = "department") @MapKeyEnumerated(EnumType.STRING)
     private Map<Department, Review> reviews = new EnumMap<>(Department.class);
+    @ElementCollection
+    @CollectionTable(name = "workflow_requirement_revisions", joinColumns = @JoinColumn(name = "requirement_id"),
+            uniqueConstraints = @UniqueConstraint(columnNames = { "requirement_id", "revision_number" }))
+    @OrderColumn(name = "revision_index")
+    private List<ShallTextRevision> revisions = new ArrayList<>();
 
     protected RequirementImpl() { }
     public RequirementImpl(IdeaImpl idea, String text, String username) {
@@ -35,20 +40,59 @@ public class RequirementImpl implements Requirement {
         this.shallText = validated(text);
         this.createdBy = username;
         this.createdAt = this.updatedAt = Instant.now();
+        this.revisions.add(new ShallTextRevision(1, shallText, username, null, null, createdAt));
     }
     private static String validated(String text) {
         if (text == null || text.isBlank()) throw new IllegalArgumentException("A requirement needs a shall statement.");
         return text.strip();
     }
+    /**
+     * Replace the shall statement on behalf of a workflow step (e.g. a breakdown revision) that has
+     * no named reviewer. Allowed in any status except PUBLISHED. A changed text is recorded as a new
+     * revision, clears every department review and returns the requirement to DRAFT.
+     *
+     * @param text the new shall statement; must not be blank
+     */
     public void revise(String text) {
         if (status == Status.PUBLISHED) throw new IllegalStateException("Published requirements cannot be edited.");
-        String next = validated(text);
-        if (!next.equals(shallText)) {
-            shallText = next;
-            reviews.clear();
-            status = Status.DRAFT;
-            touch();
+        applyRevision(validated(text), null, null, null);
+    }
+
+    /**
+     * Save a reviewer's new version of the shall statement. Only DRAFT, IN_REVIEW and REJECTED
+     * requirements can be edited this way; an APPROVED requirement must be reopened first. A changed
+     * text is appended to the revision history, clears every department review and returns the
+     * requirement to DRAFT. Text equal to the current statement (after stripping) records nothing.
+     * Authorisation of the reviewer's role is the caller's responsibility.
+     *
+     * @param text      the new shall statement; must not be blank
+     * @param username  the reviewer saving the version; must not be blank
+     * @param role      the reviewer's role, recorded for audit; may be null
+     * @param rationale why the wording changed; optional, blank is stored as null
+     * @return true if a new version was recorded, false if the text was unchanged
+     */
+    public boolean saveShallTextVersion(String text, String username, String role, String rationale) {
+        if (status != Status.DRAFT && status != Status.IN_REVIEW && status != Status.REJECTED)
+            throw new IllegalStateException("Reopen this requirement before editing its shall statement.");
+        if (username == null || username.isBlank())
+            throw new IllegalArgumentException("A new version needs the reviewer who saved it.");
+        return applyRevision(validated(text), username.strip(), role, rationale);
+    }
+
+    private boolean applyRevision(String next, String username, String role, String rationale) {
+        if (next.equals(shallText)) return false;
+        if (revisions.isEmpty()) {
+            // Rows created before history existed: keep their original wording as revision 1.
+            revisions.add(new ShallTextRevision(1, shallText, createdBy, null, null, createdAt));
         }
+        int number = revisions.get(revisions.size() - 1).getRevisionNumber() + 1;
+        shallText = next;
+        reviews.clear();
+        status = Status.DRAFT;
+        touch();
+        String note = rationale == null || rationale.isBlank() ? null : rationale.strip();
+        revisions.add(new ShallTextRevision(number, next, username, role, note, updatedAt));
+        return true;
     }
     /** The product manager's decision about a generated draft. */
     public enum BreakdownAction { KEEP, REJECT, REVISE }
@@ -101,6 +145,8 @@ public class RequirementImpl implements Requirement {
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
     public Map<Department, Review> getReviews() { return Collections.unmodifiableMap(reviews); }
+    /** @return every saved wording of the shall statement, oldest first; read-only. */
+    public List<ShallTextRevision> getShallTextRevisions() { return Collections.unmodifiableList(revisions); }
     public String getRequirementCode() { return requirementCode == null ? "REQ-" + id : requirementCode; }
     public void setRequirementCode(String value) {
         if (value != null && !value.isBlank()) {
@@ -127,5 +173,30 @@ public class RequirementImpl implements Requirement {
         public String getReviewer() { return reviewer; }
         public String getReviewerRole() { return reviewerRole; }
         public Instant getReviewedAt() { return reviewedAt; }
+    }
+
+    /** One saved wording of the shall statement; immutable once recorded. */
+    @Embeddable
+    public static class ShallTextRevision {
+        @Column(name = "revision_number", nullable = false) private int revisionNumber;
+        @Lob @Column(name = "shall_text", nullable = false) private String shallText;
+        @Column(name = "revised_by") private String revisedBy;
+        @Column(name = "revised_by_role") private String revisedByRole;
+        @Lob @Column(name = "rationale") private String rationale;
+        @Column(name = "revised_at", nullable = false) private Instant revisedAt;
+        protected ShallTextRevision() { }
+        ShallTextRevision(int revisionNumber, String shallText, String revisedBy, String revisedByRole,
+                String rationale, Instant revisedAt) {
+            this.revisionNumber = revisionNumber; this.shallText = shallText; this.revisedBy = revisedBy;
+            this.revisedByRole = revisedByRole; this.rationale = rationale; this.revisedAt = revisedAt;
+        }
+        /** @return 1 for the original wording, increasing by one per saved change. */
+        public int getRevisionNumber() { return revisionNumber; }
+        public String getShallText() { return shallText; }
+        /** @return who saved this wording; null when a workflow step made the change. */
+        public String getRevisedBy() { return revisedBy; }
+        public String getRevisedByRole() { return revisedByRole; }
+        public String getRationale() { return rationale; }
+        public Instant getRevisedAt() { return revisedAt; }
     }
 }

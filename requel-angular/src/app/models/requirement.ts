@@ -43,6 +43,26 @@ export interface RequirementReviewDto {
   updatedAt: string;
 }
 
+/** One saved wording of a requirement's shall statement. */
+export interface RequirementRevisionDto {
+  /** 1 for the original wording, increasing by one per saved change. */
+  revisionNumber: number;
+  shallText: string;
+  /** Null when a workflow step (not a named reviewer) made the change. */
+  revisedBy: string | null;
+  revisedByRole: string | null;
+  rationale: string | null;
+  revisedAt: string;
+}
+
+/** Body for saving a reviewer's new version of the shall statement. */
+export interface SaveShallTextRequest {
+  /** The requirement version the reviewer edited; a stale value is rejected with 409. */
+  version: number;
+  shallText: string;
+  rationale?: string;
+}
+
 /** A requirement in the Jama-style workflow. */
 export interface RequirementDto {
   id: number;
@@ -61,6 +81,10 @@ export interface RequirementDto {
   allReviewsPassed: boolean;
   allowedReviewDepartments: ReviewDepartment[];
   canApproveOrReopen: boolean;
+  /** Server-derived: the current user holds a reviewer role and the status allows editing. */
+  canEditShallText?: boolean;
+  /** Shall statement history, oldest first. */
+  revisions?: RequirementRevisionDto[];
   /** Derived: true when status is APPROVED or PUBLISHED. */
   isApproved: boolean;
   /** Derived: true when status is PUBLISHED. */
