@@ -112,8 +112,9 @@ public class RequirementController {
         v.put("allReviewsPassed", r.allReviewsPassed());
         v.put("allowedReviewDepartments", allowedReviewDepartments(c.user));
         v.put("canApproveOrReopen", manager(c));
-        v.put("isApproved", r.getStatus() == Status.APPROVED || r.getStatus() == Status.PUBLISHED);
+        v.put("isApproved", r.getStatus() == Status.APPROVED || r.getStatus() == Status.PUBLISHED || r.getStatus() == Status.UPLOADED_TO_JAMA);
         v.put("isPublished", r.getStatus() == Status.PUBLISHED);
+        v.put("isUploadedToJama", r.getStatus() == Status.UPLOADED_TO_JAMA);
         v.put("reviews", r.getReviews().entrySet().stream().map(e -> {
             var review = e.getValue();
             Map<String, Object> item = new LinkedHashMap<>();
@@ -197,6 +198,14 @@ public class RequirementController {
         Caller c = caller(projectName, null, null); requireManager(c);
         RequirementImpl r = requirement(c, id); version(r, body.version); r.reopen();
         em.flush(); audit(c, "ReopenRequirement", id); return view(c, r);
+    }
+    @PostMapping("/{id}/upload-to-jama")
+    public Map<String, Object> uploadToJama(@RequestParam String projectName, @PathVariable long id, @RequestBody Version body) {
+        Caller c = caller(projectName, "Edit", Project.class);
+        RequirementImpl r = requirement(c, id); version(r, body.version);
+        if (r.getStatus() != Status.APPROVED) throw new IllegalStateException("Only approved requirements can be uploaded to Jama Connect.");
+        r.uploadToJama();
+        em.flush(); audit(c, "UploadToJama", id); return view(c, r);
     }
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

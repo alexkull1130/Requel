@@ -133,7 +133,7 @@ const STALE_VERSION_MESSAGE =
           <ng-container [ngTemplateOutlet]="detailsFields" />
 
           <div class="form-actions">
-            @if (canEdit() && requirement()?.status === 'DRAFT') {
+            @if (canEdit() && (requirement()?.status === 'DRAFT' || requirement()?.status === 'IN_REVIEW' || requirement()?.status === 'REJECTED')) {
               <p-button label="Save" icon="pi pi-check" data-testid="req-save"
                         [disabled]="!canSave()" [loading]="saving()" (onClick)="onSave()" />
             }
@@ -175,7 +175,7 @@ const STALE_VERSION_MESSAGE =
             }
           </div>
 
-          <!-- Approve / Publish Actions -->
+          <!-- Approve / Publish / Upload Actions -->
           @if (reqStatus() === 'IN_REVIEW' && allReviewsPassed() && canApproveUser()) {
             <div class="review-actions">
               <hr />
@@ -184,12 +184,16 @@ const STALE_VERSION_MESSAGE =
             </div>
           }
           @if ((reqStatus() === 'APPROVED' && canPublishUser()) ||
-               ((reqStatus() === 'APPROVED' || reqStatus() === 'REJECTED') && canApproveUser())) {
+               ((reqStatus() === 'APPROVED' || reqStatus() === 'REJECTED' || reqStatus() === 'UPLOADED_TO_JAMA') && canApproveUser())) {
             <div class="review-actions">
               <hr />
               @if (reqStatus() === 'APPROVED' && canPublishUser()) {
                 <p-button label="Publish to Jama" icon="pi pi-upload" severity="info"
                           data-testid="req-publish" (onClick)="onPublish()" />
+              }
+              @if (reqStatus() === 'APPROVED' && canUploadToJamaUser()) {
+                <p-button label="Upload to Jama Connect" icon="pi pi-cloud-upload" severity="success"
+                          data-testid="req-upload-jama" (onClick)="onUploadToJama()" />
               }
               @if (canApproveUser()) {
                 <p-button label="Reopen for Review" icon="pi pi-undo" severity="secondary" [outlined]="true"
@@ -689,6 +693,11 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
     return canPublish(userRoles);
   }
 
+  canUploadToJamaUser(): boolean {
+    const userRoles = this.permissionService.getRoles();
+    return userRoles.includes('Analyst') || userRoles.includes('ProductManager');
+  }
+
   openReviewDialog(dept: ReviewDepartment): void {
     this.reviewDialogDept.set(dept);
     const existing = this.requirement()?.reviews?.find(r => r.department === dept);
@@ -767,6 +776,18 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
       this.messageService.add({ severity: 'success', summary: 'Published', detail: 'Requirement published to Jama Connect.' });
     } catch (e: any) {
       this.showError(e.error?.message ?? 'Publish failed.');
+    }
+  }
+
+  async onUploadToJama(): Promise<void> {
+    if (!confirm('Upload to Jama Connect? This will mark the requirement as uploaded.')) return;
+    try {
+      const result = await this.requirementService.uploadToJama(this.projectName, this.requirementId!, this.version!);
+      this.requirement.set(result);
+      this.version = result.version;
+      this.messageService.add({ severity: 'success', summary: 'Uploaded', detail: 'Requirement uploaded to Jama Connect.' });
+    } catch (e: any) {
+      this.showError(e.error?.message ?? 'Upload failed.');
     }
   }
 

@@ -41,7 +41,7 @@ public class RequirementImpl implements Requirement {
         return text.strip();
     }
     public void revise(String text) {
-        if (status == Status.PUBLISHED) throw new IllegalStateException("Published requirements cannot be edited.");
+        if (status == Status.PUBLISHED || status == Status.UPLOADED_TO_JAMA) throw new IllegalStateException("Published or uploaded requirements cannot be edited.");
         String next = validated(text);
         if (!next.equals(shallText)) {
             shallText = next;
@@ -85,9 +85,15 @@ public class RequirementImpl implements Requirement {
         touch();
     }
     public void reopen() {
-        if (status != Status.APPROVED && status != Status.REJECTED) throw new IllegalStateException("Only approved or rejected requirements can be reopened.");
+        if (status != Status.APPROVED && status != Status.REJECTED && status != Status.UPLOADED_TO_JAMA) throw new IllegalStateException("Only approved, rejected, or uploaded requirements can be reopened.");
         reviews.clear();
         status = Status.DRAFT;
+        touch();
+    }
+    /** Faux upload to Jama Connect - moves requirement to uploaded state. */
+    public void uploadToJama() {
+        if (status != Status.APPROVED) throw new IllegalStateException("Only approved requirements can be uploaded to Jama Connect.");
+        status = Status.UPLOADED_TO_JAMA;
         touch();
     }
     private void touch() { updatedAt = Instant.now(); }
@@ -105,7 +111,7 @@ public class RequirementImpl implements Requirement {
     public void setRequirementCode(String value) {
         if (value != null && !value.isBlank()) {
             if (value.strip().length() > 255) throw new IllegalArgumentException("Requirement ID is too long.");
-            if (status == Status.PUBLISHED) throw new IllegalStateException("Published requirements cannot be edited.");
+            if (status == Status.PUBLISHED || status == Status.UPLOADED_TO_JAMA) throw new IllegalStateException("Published or uploaded requirements cannot be edited.");
             requirementCode = value.strip();
         }
     }

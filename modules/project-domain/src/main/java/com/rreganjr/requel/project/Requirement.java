@@ -4,7 +4,7 @@ import java.time.Instant;
 
 /** A versioned requirement whose content must pass three independent department reviews. */
 public interface Requirement {
-    enum Status { DRAFT, IN_REVIEW, APPROVED, PUBLISHED, REJECTED }
+    enum Status { DRAFT, IN_REVIEW, APPROVED, PUBLISHED, REJECTED, UPLOADED_TO_JAMA }
     enum Department { QUALITY, FEASIBILITY, TESTABILITY }
     enum Result { NOT_REVIEWED, PASSED, FAILED }
     Long getId();
