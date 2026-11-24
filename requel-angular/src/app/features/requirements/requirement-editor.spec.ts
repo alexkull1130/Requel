@@ -10,7 +10,7 @@ import { ProjectService } from '../../core/project.service';
 import { PermissionService } from '../../core/permission.service';
 import { EventStreamService } from '../../core/event-stream.service';
 import { AnnouncerService } from '../../core/announcer.service';
-import { RequirementDto, RequirementReviewDto, RequirementStatus, ReviewDepartment } from '../../models/requirement';
+import { RequirementDto, RequirementReviewDto, RequirementRevisionDto, RequirementStatus, ReviewDepartment } from '../../models/requirement';
 
 describe('Requirement review entry points', () => {
   function render(status: RequirementStatus, departments: ReviewDepartment[] = ['QUALITY'],
@@ -98,6 +98,88 @@ describe('Requirement review entry points', () => {
   it.each<RequirementStatus>(['APPROVED', 'PUBLISHED'])('hides Save while %s', status => {
     const fixture = render(status);
     expect(fixture.nativeElement.querySelector('[data-testid="req-save"]')).toBeNull();
+  });
+});
+
+describe('Shall statement history', () => {
+  const original: RequirementRevisionDto = {
+    revisionNumber: 1, shallText: 'The system shall export reports.', revisedBy: 'author',
+    revisedByRole: null, rationale: null, revisedAt: '2026-11-16T12:00:00Z',
+  };
+  const workflowEdit: RequirementRevisionDto = {
+    revisionNumber: 2, shallText: 'The system shall export reports as CSV.', revisedBy: null,
+    revisedByRole: null, rationale: null, revisedAt: '2026-11-17T12:00:00Z',
+  };
+  const reviewerEdit: RequirementRevisionDto = {
+    revisionNumber: 3, shallText: 'The system shall export reports as PDF.', revisedBy: 'quinn',
+    revisedByRole: 'Analyst', rationale: 'PDF is the agreed format.', revisedAt: '2026-11-18T12:00:00Z',
+  };
+
+  function render(revisions?: RequirementRevisionDto[]) {
+    TestBed.configureTestingModule({
+      imports: [RequirementEditorComponent],
+      providers: [
+        provideRouter([]), provideNoopAnimations(),
+        { provide: ActivatedRoute, useValue: { paramMap: EMPTY } },
+        { provide: RequirementService, useValue: {} },
+        { provide: CommandService, useValue: {} },
+        { provide: ProjectService, useValue: {} },
+        { provide: PermissionService, useValue: { canEdit: () => true, canDelete: () => true, getRoles: () => [] } },
+        { provide: EventStreamService, useValue: {} },
+        { provide: AnnouncerService, useValue: {} },
+        { provide: MessageService, useValue: { add: vi.fn() } },
+      ],
+    });
+    const fixture = TestBed.createComponent(RequirementEditorComponent);
+    const component = fixture.componentInstance;
+    component.isNew.set(false);
+    component.loading.set(false);
+    component.requirement.set({
+      id: 1, version: 2, requirementId: 'REQ-1', shallText: reviewerEdit.shallText,
+      status: 'DRAFT', ideaId: null, ideaName: null, jamaItemId: null, createdBy: 'author',
+      createdAt: '2026-11-16T12:00:00Z', updatedAt: '2026-11-18T12:00:00Z',
+      reviews: [], allReviewsPassed: false, isApproved: false,
+      allowedReviewDepartments: [], canApproveOrReopen: false, isPublished: false,
+      revisions,
+    } satisfies RequirementDto);
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  const items = (el: HTMLElement) => Array.from(el.querySelectorAll('li[data-testid^="req-revision-"]'));
+
+  it('lists revisions newest first whatever order the response used', () => {
+    const el = render([original, reviewerEdit, workflowEdit]);
+    expect(items(el).map(li => li.getAttribute('data-testid')))
+      .toEqual(['req-revision-3', 'req-revision-2', 'req-revision-1']);
+  });
+
+  it('marks only the newest revision as current', () => {
+    const el = render([original, workflowEdit, reviewerEdit]);
+    const tags = el.querySelectorAll('[data-testid="req-revision-current"]');
+    expect(tags.length).toBe(1);
+    expect(items(el)[0].contains(tags[0])).toBe(true);
+  });
+
+  it('shows the reviewer, role, rationale and wording of a reviewer edit', () => {
+    const el = render([original, reviewerEdit]);
+    const newest = items(el)[0];
+    expect(newest.querySelector('[data-testid="req-revision-meta"]')?.textContent).toContain('quinn (Analyst)');
+    expect(newest.querySelector('[data-testid="req-revision-rationale"]')?.textContent).toContain('PDF is the agreed format.');
+    expect(newest.querySelector('[data-testid="req-revision-text"]')?.textContent).toContain(reviewerEdit.shallText);
+  });
+
+  it('shows Workflow when no named reviewer made the change', () => {
+    const el = render([original, workflowEdit]);
+    const newest = items(el)[0];
+    expect(newest.querySelector('[data-testid="req-revision-meta"]')?.textContent).toContain('Workflow');
+    expect(newest.querySelector('[data-testid="req-revision-rationale"]')).toBeNull();
+  });
+
+  it('shows an empty state when the response carries no history', () => {
+    const el = render(undefined);
+    expect(items(el).length).toBe(0);
+    expect(el.querySelector('[data-testid="req-history-empty"]')).not.toBeNull();
   });
 });
 

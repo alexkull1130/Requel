@@ -40,7 +40,8 @@ import { ConfirmationService, MessageService } from 'primeng/api';
 import { CommandResult } from '../../models/command';
 import { RequirementDto, RequirementReviewDto, RequirementStatus, ReviewDepartment, ReviewResult,
          getStatusLabel, getStatusSeverity, getDepartmentLabel, REVIEW_DEPARTMENTS,
-         canPublish, getReviewResultLabel, getReviewResultSeverity, isShallTextEditable } from '../../models/requirement';
+         canPublish, getReviewResultLabel, getReviewResultSeverity, isShallTextEditable,
+         revisionsNewestFirst } from '../../models/requirement';
 import { EntityReferenceDto } from '../../models/entity-reference';
 import { RequirementService } from '../../core/requirement.service';
 import { CommandService, isNetworkError } from '../../core/command.service';
@@ -198,6 +199,37 @@ const STALE_VERSION_MESSAGE =
           }
         </app-card>
 
+        <!-- Shall Statement History (read-only, newest first) -->
+        <app-card class="history-card" data-testid="req-history">
+          <h2 class="rq-section-title">Shall Statement History</h2>
+          @if (revisions().length) {
+            <ol class="history-list">
+              @for (rev of revisions(); track rev.revisionNumber; let first = $first) {
+                <li class="history-item" [attr.data-testid]="'req-revision-' + rev.revisionNumber">
+                  <div class="history-header">
+                    <strong>Revision {{ rev.revisionNumber }}</strong>
+                    @if (first) {
+                      <p-tag value="Current" severity="info" data-testid="req-revision-current" />
+                    }
+                    <span class="history-meta" data-testid="req-revision-meta">
+                      {{ rev.revisedBy ?? 'Workflow' }}@if (rev.revisedByRole) { ({{ rev.revisedByRole }}) }
+                      · {{ rev.revisedAt | date:'short' }}
+                    </span>
+                  </div>
+                  @if (rev.rationale) {
+                    <div class="history-rationale" data-testid="req-revision-rationale">
+                      <strong>Rationale:</strong> {{ rev.rationale }}
+                    </div>
+                  }
+                  <p class="history-text" data-testid="req-revision-text">{{ rev.shallText }}</p>
+                </li>
+              }
+            </ol>
+          } @else {
+            <p class="text-muted" data-testid="req-history-empty">No history recorded.</p>
+          }
+        </app-card>
+
         <!-- Overlap Comparisons -->
         <app-card *ngIf="comparisons().length" class="comparisons-card">
           <h2 class="rq-section-title">Overlap Comparisons</h2>
@@ -346,6 +378,13 @@ const STALE_VERSION_MESSAGE =
     .review-comments { font-size: 0.875rem; margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid var(--p-content-border-color); }
     .review-meta { font-size: 0.75rem; color: var(--p-text-muted-color); margin-top: 0.5rem; }
     .review-actions { display: flex; gap: 0.5rem; margin-top: 1rem; flex-wrap: wrap; }
+    .history-card { margin-top: 1.5rem; }
+    .history-list { list-style: none; margin: 1rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.75rem; }
+    .history-item { border: 1px solid var(--p-content-border-color); border-radius: var(--rq-radius-md); padding: 0.75rem 1rem; }
+    .history-header { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+    .history-meta { font-size: 0.8rem; color: var(--p-text-muted-color); }
+    .history-rationale { font-size: 0.875rem; margin-top: 0.5rem; }
+    .history-text { margin: 0.5rem 0 0; white-space: pre-wrap; }
     .comparisons-card { margin-top: 1.5rem; }
     .comparison-finding { max-width: 30rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .source-info { padding: 1rem; background: var(--p-surface-hover); border-radius: var(--rq-radius-md); }
@@ -421,6 +460,8 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
   readonly canEdit = computed(() => this.permissionService.canEdit('Requirement'));
   readonly canDelete = computed(() => this.permissionService.canDelete('Requirement'));
   readonly isShallTextEditable = isShallTextEditable;
+  /** Shall statement history for display, newest first; empty when the response carried none. */
+  readonly revisions = computed(() => revisionsNewestFirst(this.requirement()));
 
   readonly comparisonColumns: any[] = [
     { field: 'existingRequirementRef.name', header: 'Existing Requirement', sortable: true },
