@@ -1,6 +1,7 @@
 package com.rreganjr.requel.project;
 
 import java.time.Instant;
+import java.util.List;
 
 /** A versioned requirement whose content must pass three independent department reviews. */
 public interface Requirement {
@@ -15,4 +16,12 @@ public interface Requirement {
     Idea getIdea();
     Instant getCreatedAt();
     Instant getUpdatedAt();
+
+    /**
+     * The version history of the shall statement, for display. Contains at least the original
+     * wording as revision 1 for any requirement whose text has been saved since history existed.
+     *
+     * @return every saved wording, oldest first; read-only
+     */
+    List<? extends RequirementRevision> getShallTextRevisions();
 }

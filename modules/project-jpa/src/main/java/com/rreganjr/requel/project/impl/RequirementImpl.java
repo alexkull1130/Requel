@@ -1,6 +1,7 @@
 package com.rreganjr.requel.project.impl;
 
 import com.rreganjr.requel.project.Requirement;
+import com.rreganjr.requel.project.RequirementRevision;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.util.*;
@@ -146,6 +147,7 @@ public class RequirementImpl implements Requirement {
     public Instant getUpdatedAt() { return updatedAt; }
     public Map<Department, Review> getReviews() { return Collections.unmodifiableMap(reviews); }
     /** @return every saved wording of the shall statement, oldest first; read-only. */
+    @Override
     public List<ShallTextRevision> getShallTextRevisions() { return Collections.unmodifiableList(revisions); }
     public String getRequirementCode() { return requirementCode == null ? "REQ-" + id : requirementCode; }
     public void setRequirementCode(String value) {
@@ -177,7 +179,7 @@ public class RequirementImpl implements Requirement {
 
     /** One saved wording of the shall statement; immutable once recorded. */
     @Embeddable
-    public static class ShallTextRevision {
+    public static class ShallTextRevision implements RequirementRevision {
         @Column(name = "revision_number", nullable = false) private int revisionNumber;
         @Lob @Column(name = "shall_text", nullable = false) private String shallText;
         @Column(name = "revised_by") private String revisedBy;

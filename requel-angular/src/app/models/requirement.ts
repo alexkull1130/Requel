@@ -211,6 +211,14 @@ export function isShallTextEditable(status: RequirementStatus | null | undefined
   return status === 'DRAFT' || status === 'IN_REVIEW' || status === 'REJECTED';
 }
 
+/**
+ * The shall statement history for display, newest first. Returns an empty array when the
+ * response carried no history. Does not mutate the requirement's own array.
+ */
+export function revisionsNewestFirst(requirement: Pick<RequirementDto, 'revisions'> | null | undefined): RequirementRevisionDto[] {
+  return [...(requirement?.revisions ?? [])].sort((a, b) => b.revisionNumber - a.revisionNumber);
+}
+
 /** Check if a user role can publish to Jama. */
 export function canPublish(userRoles: string[]): boolean {
   return userRoles.includes('Analyst') || userRoles.includes('ProductManager');
