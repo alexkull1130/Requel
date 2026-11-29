@@ -1,0 +1,1 @@
+private static final Logger log = Logger.getLogger(RequirementImpl.class.getName());

@@ -1,0 +1,2 @@
+log.info(() -> String.format("Requirement %d revised. Old text length: %d, New text length: %d", 
+    id, oldText.length(), next.length()));

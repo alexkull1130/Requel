@@ -1,0 +1,1 @@
+log.info(() -> String.format("Requirement %d reviewed by %s (%s): %s", id, username, department, result));
