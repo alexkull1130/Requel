@@ -71,6 +71,21 @@ class RequirementControllerTest {
         assertEquals(404, error.getStatusCode().value());
     }
 
+    @Test void editRejectsBlankTextAndAllowsCorrectedSave() {
+        var c = controller(true);
+        var requirement = requirementInProject();
+        var invalidEdit = new RequirementController.Edit("  ", 0L, null);
+
+        var error = assertThrows(IllegalArgumentException.class, () -> c.edit("alpha", 7, invalidEdit));
+        assertEquals(400, c.invalid(error).getStatusCode().value());
+        assertEquals("The system shall export.", requirement.getShallText());
+        verify(em, never()).flush();
+
+        var correctedEdit = new RequirementController.Edit("The system shall export to PDF.", 0L, null);
+        assertEquals("The system shall export to PDF.", c.edit("alpha", 7, correctedEdit).get("shallText"));
+        verify(em).flush();
+    }
+
     @ParameterizedTest
     @CsvSource(value = {"ANALYST, QUALITY", "ENGINEER, FEASIBILITY",
             "TEST_ENGINEER, TESTABILITY", "PRODUCT_MANAGER, NONE"}, nullValues = "NONE")

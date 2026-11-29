@@ -1,1 +1,0 @@
-log.info(() -> String.format("Requirement %d breakdown review: %s", id, action));

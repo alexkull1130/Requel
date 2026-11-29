@@ -4,15 +4,15 @@ import com.rreganjr.requel.project.Requirement;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.util.*;
-import java.util.logging.Level;
-import java.util.logging.Logger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** Persistent aggregate; transitions enforce review invalidation and approval prerequisites. */
 @Entity
 @Table(name = "workflow_requirements")
 public class RequirementImpl implements Requirement {
-    private static final Logger log = Logger.getLogger(RequirementImpl.class.getName());
-    
+    private static final Logger log = LoggerFactory.getLogger(RequirementImpl.class);
+
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY) private Long id;
     @Version private long version;
     @Column(name = "project_id", nullable = false) private Long projectId;
@@ -29,17 +29,15 @@ public class RequirementImpl implements Requirement {
     @MapKeyColumn(name = "department") @MapKeyEnumerated(EnumType.STRING)
     private Map<Department, Review> reviews = new EnumMap<>(Department.class);
 
-    // Transient fields for graceful handling of refinement operations
-    @Transient private String previousShallText;
-    @Transient private boolean revisionPending;
-
     protected RequirementImpl() { }
     public RequirementImpl(IdeaImpl idea, String text, String username) {
         this(Objects.requireNonNull(idea).getProjectId(), idea, text, username);
     }
     public RequirementImpl(Long projectId, IdeaImpl idea, String text, String username) {
         this.idea = idea;
-        this.projectId = Objects.requireNonNull(projectId);
+        if (projectId == null) throw new IllegalArgumentException("A project ID is required.");
+        if (username == null || username.isBlank()) throw new IllegalArgumentException("A requirement needs a creator.");
+        this.projectId = projectId;
         this.shallText = validated(text);
         this.createdBy = username;
         this.createdAt = this.updatedAt = Instant.now();
@@ -49,48 +47,17 @@ public class RequirementImpl implements Requirement {
         return text.strip();
     }
 
-    /** Begins a revision by storing current text for potential cancellation. */
-    public void beginRevision() {
+    /** Applies a valid revision and invalidates reviews only when the text changes. */
+    public void revise(String text) {
         if (status == Status.PUBLISHED) throw new IllegalStateException("Published requirements cannot be edited.");
-        if (revisionPending) throw new IllegalStateException("Revision already in progress.");
-        previousShallText = shallText;
-        revisionPending = true;
-        log.fine(() -> String.format("Requirement %d revision started", id));
-    }
-
-    /** Commits the pending revision. */
-    public void commitRevision(String newText) {
-        if (!revisionPending) throw new IllegalStateException("No revision in progress.");
-        try {
-            String next = validated(newText);
-            if (!next.equals(shallText)) {
-                String oldText = shallText;
-                shallText = next;
-                reviews.clear();
-                status = Status.DRAFT;
-                touch();
-                log.info(() -> String.format("Requirement %d revised. Old text length: %d, New text length: %d", 
-                    id, oldText.length(), next.length()));
-            }
-        } finally {
-            clearRevisionState();
-        }
-    }
-
-    /** Cancels the pending revision, restoring previous text. */
-    public void cancelRevision() {
-        if (!revisionPending) {
-            log.warning(() -> String.format("Requirement %d cancelRevision called but no revision pending", id));
-            return;
-        }
-        shallText = previousShallText;
-        clearRevisionState();
-        log.info(() -> String.format("Requirement %d revision cancelled, restored previous text", id));
-    }
-
-    private void clearRevisionState() {
-        previousShallText = null;
-        revisionPending = false;
+        String next = validated(text);
+        if (next.equals(shallText)) return;
+        int oldTextLength = shallText.length();
+        shallText = next;
+        reviews.clear();
+        status = Status.DRAFT;
+        touch();
+        log.info("Requirement {} revised (oldTextLength={}, newTextLength={})", id, oldTextLength, next.length());
     }
 
     /** The product manager's decision about a generated draft. */
@@ -99,29 +66,16 @@ public class RequirementImpl implements Requirement {
     /** Record a decision while preserving this requirement's link to its source idea. */
     public void reviewBreakdown(BreakdownAction action, String revisedText, String feedback) {
         if (status != Status.DRAFT) throw new IllegalStateException("Only drafts can be reviewed in a breakdown.");
-        log.info(() -> String.format("Requirement %d breakdown review: %s", id, action));
-        try {
-            switch (action) {
-                case REVISE -> {
-                    if (revisedText == null || revisedText.isBlank()) {
-                        throw new SuggestionFailedException("Revised text cannot be empty");
-                    }
-                    beginRevision();
-                    commitRevision(revisedText);
-                }
-                case REJECT -> {
-                    status = Status.REJECTED;
-                    touch();
-                }
-                case KEEP -> { /* Keep the original draft. */ }
-            }
-            breakdownAction = action;
-            breakdownFeedback = feedback == null || feedback.isBlank() ? null : feedback.strip();
-            touch();
-        } catch (IllegalArgumentException e) {
-            log.log(Level.WARNING, () -> String.format("Requirement %d breakdown review failed: %s", id, e.getMessage()));
-            throw new SuggestionFailedException("Invalid suggestion: " + e.getMessage(), e);
+        if (action == null) throw new IllegalArgumentException("A breakdown decision is required.");
+        switch (action) {
+            case REVISE -> revise(revisedText);
+            case REJECT -> status = Status.REJECTED;
+            case KEEP -> { /* Keep the original draft. */ }
         }
+        breakdownAction = action;
+        breakdownFeedback = feedback == null || feedback.isBlank() ? null : feedback.strip();
+        touch();
+        log.info("Requirement {} breakdown reviewed (action={})", id, action);
     }
     public BreakdownAction getBreakdownAction() { return breakdownAction; }
     public String getBreakdownFeedback() { return breakdownFeedback; }
@@ -130,26 +84,27 @@ public class RequirementImpl implements Requirement {
         if (status != Status.DRAFT && status != Status.IN_REVIEW && status != Status.REJECTED)
             throw new IllegalStateException("Reopen this requirement before reviewing it.");
         if (result == null || result == Result.NOT_REVIEWED) throw new IllegalArgumentException("Choose PASSED or FAILED.");
-        log.info(() -> String.format("Requirement %d reviewed by %s (%s): %s", id, username, department, result));
         reviews.put(Objects.requireNonNull(department), new Review(result, comments, username, role));
         status = reviews.values().stream().anyMatch(r -> r.result == Result.FAILED) ? Status.REJECTED : Status.IN_REVIEW;
         touch();
+        log.info("Requirement {} reviewed (reviewer={}, department={}, result={})", id, username, department, result);
     }
     public boolean allReviewsPassed() {
         return Arrays.stream(Department.values()).allMatch(d -> reviews.containsKey(d) && reviews.get(d).result == Result.PASSED);
     }
     public void approve() {
         if (status != Status.IN_REVIEW || !allReviewsPassed()) throw new IllegalStateException("All three department reviews must pass before approval.");
-        log.info(() -> String.format("Requirement %d approved", id));
         status = Status.APPROVED;
         touch();
+        log.info("Requirement {} approved", id);
     }
     public void reopen() {
         if (status != Status.APPROVED && status != Status.REJECTED) throw new IllegalStateException("Only approved or rejected requirements can be reopened.");
-        log.info(() -> String.format("Requirement %d reopened from %s", id, status));
+        Status previousStatus = status;
         reviews.clear();
         status = Status.DRAFT;
         touch();
+        log.info("Requirement {} reopened (previousStatus={})", id, previousStatus);
     }
     private void touch() { updatedAt = Instant.now(); }
     public Long getId() { return id; }
@@ -167,37 +122,12 @@ public class RequirementImpl implements Requirement {
         if (value != null && !value.isBlank()) {
             if (value.strip().length() > 255) throw new IllegalArgumentException("Requirement ID is too long.");
             if (status == Status.PUBLISHED) throw new IllegalStateException("Published requirements cannot be edited.");
-            String oldCode = requirementCode;
-            requirementCode = value.strip();
-            log.info(() -> String.format("Requirement %d code changed from '%s' to '%s'", id, oldCode, requirementCode));
+            String next = value.strip();
+            if (!next.equals(requirementCode)) {
+                requirementCode = next;
+                log.info("Requirement {} code changed", id);
+            }
         }
-    }
-
-    /** Validates the current state before persistence to prevent save failures. */
-    public void validateForSave() {
-        if (shallText == null || shallText.isBlank()) {
-            throw new SaveValidationException("Requirement text cannot be empty");
-        }
-        if (projectId == null) {
-            throw new SaveValidationException("Project ID is required");
-        }
-        if (createdBy == null || createdBy.isBlank()) {
-            throw new SaveValidationException("Created by user is required");
-        }
-        if (revisionPending) {
-            throw new SaveValidationException("Pending revision must be committed or cancelled before save");
-        }
-    }
-
-    /** Exception thrown when an AI suggestion fails validation or processing. */
-    public static class SuggestionFailedException extends RuntimeException {
-        public SuggestionFailedException(String message) { super(message); }
-        public SuggestionFailedException(String message, Throwable cause) { super(message, cause); }
-    }
-
-    /** Exception thrown when entity validation fails before save. */
-    public static class SaveValidationException extends RuntimeException {
-        public SaveValidationException(String message) { super(message); }
     }
 
     @Embeddable

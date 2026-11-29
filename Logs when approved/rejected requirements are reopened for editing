@@ -1,1 +1,0 @@
-log.info(() -> String.format("Requirement %d reopened from %s", id, status));
