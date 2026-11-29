@@ -4,6 +4,7 @@ import com.rreganjr.requel.project.Requirement;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.util.*;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /** Persistent aggregate; transitions enforce review invalidation and approval prerequisites. */
@@ -28,6 +29,10 @@ public class RequirementImpl implements Requirement {
     @MapKeyColumn(name = "department") @MapKeyEnumerated(EnumType.STRING)
     private Map<Department, Review> reviews = new EnumMap<>(Department.class);
 
+    // Transient fields for graceful handling of refinement operations
+    @Transient private String previousShallText;
+    @Transient private boolean revisionPending;
+
     protected RequirementImpl() { }
     public RequirementImpl(IdeaImpl idea, String text, String username) {
         this(Objects.requireNonNull(idea).getProjectId(), idea, text, username);
@@ -43,19 +48,51 @@ public class RequirementImpl implements Requirement {
         if (text == null || text.isBlank()) throw new IllegalArgumentException("A requirement needs a shall statement.");
         return text.strip();
     }
-    public void revise(String text) {
+
+    /** Begins a revision by storing current text for potential cancellation. */
+    public void beginRevision() {
         if (status == Status.PUBLISHED) throw new IllegalStateException("Published requirements cannot be edited.");
-        String next = validated(text);
-        if (!next.equals(shallText)) {
-            String oldText = shallText;
-            shallText = next;
-            reviews.clear();
-            status = Status.DRAFT;
-            touch();
-            log.info(() -> String.format("Requirement %d revised. Old text length: %d, New text length: %d", 
-                id, oldText.length(), next.length()));
+        if (revisionPending) throw new IllegalStateException("Revision already in progress.");
+        previousShallText = shallText;
+        revisionPending = true;
+        log.fine(() -> String.format("Requirement %d revision started", id));
+    }
+
+    /** Commits the pending revision. */
+    public void commitRevision(String newText) {
+        if (!revisionPending) throw new IllegalStateException("No revision in progress.");
+        try {
+            String next = validated(newText);
+            if (!next.equals(shallText)) {
+                String oldText = shallText;
+                shallText = next;
+                reviews.clear();
+                status = Status.DRAFT;
+                touch();
+                log.info(() -> String.format("Requirement %d revised. Old text length: %d, New text length: %d", 
+                    id, oldText.length(), next.length()));
+            }
+        } finally {
+            clearRevisionState();
         }
     }
+
+    /** Cancels the pending revision, restoring previous text. */
+    public void cancelRevision() {
+        if (!revisionPending) {
+            log.warning(() -> String.format("Requirement %d cancelRevision called but no revision pending", id));
+            return;
+        }
+        shallText = previousShallText;
+        clearRevisionState();
+        log.info(() -> String.format("Requirement %d revision cancelled, restored previous text", id));
+    }
+
+    private void clearRevisionState() {
+        previousShallText = null;
+        revisionPending = false;
+    }
+
     /** The product manager's decision about a generated draft. */
     public enum BreakdownAction { KEEP, REJECT, REVISE }
 
@@ -63,17 +100,28 @@ public class RequirementImpl implements Requirement {
     public void reviewBreakdown(BreakdownAction action, String revisedText, String feedback) {
         if (status != Status.DRAFT) throw new IllegalStateException("Only drafts can be reviewed in a breakdown.");
         log.info(() -> String.format("Requirement %d breakdown review: %s", id, action));
-        switch (action) {
-            case REVISE -> revise(revisedText);
-            case REJECT -> {
-                status = Status.REJECTED;
-                touch();
+        try {
+            switch (action) {
+                case REVISE -> {
+                    if (revisedText == null || revisedText.isBlank()) {
+                        throw new SuggestionFailedException("Revised text cannot be empty");
+                    }
+                    beginRevision();
+                    commitRevision(revisedText);
+                }
+                case REJECT -> {
+                    status = Status.REJECTED;
+                    touch();
+                }
+                case KEEP -> { /* Keep the original draft. */ }
             }
-            case KEEP -> { /* Keep the original draft. */ }
+            breakdownAction = action;
+            breakdownFeedback = feedback == null || feedback.isBlank() ? null : feedback.strip();
+            touch();
+        } catch (IllegalArgumentException e) {
+            log.log(Level.WARNING, () -> String.format("Requirement %d breakdown review failed: %s", id, e.getMessage()));
+            throw new SuggestionFailedException("Invalid suggestion: " + e.getMessage(), e);
         }
-        breakdownAction = action;
-        breakdownFeedback = feedback == null || feedback.isBlank() ? null : feedback.strip();
-        touch();
     }
     public BreakdownAction getBreakdownAction() { return breakdownAction; }
     public String getBreakdownFeedback() { return breakdownFeedback; }
@@ -123,6 +171,33 @@ public class RequirementImpl implements Requirement {
             requirementCode = value.strip();
             log.info(() -> String.format("Requirement %d code changed from '%s' to '%s'", id, oldCode, requirementCode));
         }
+    }
+
+    /** Validates the current state before persistence to prevent save failures. */
+    public void validateForSave() {
+        if (shallText == null || shallText.isBlank()) {
+            throw new SaveValidationException("Requirement text cannot be empty");
+        }
+        if (projectId == null) {
+            throw new SaveValidationException("Project ID is required");
+        }
+        if (createdBy == null || createdBy.isBlank()) {
+            throw new SaveValidationException("Created by user is required");
+        }
+        if (revisionPending) {
+            throw new SaveValidationException("Pending revision must be committed or cancelled before save");
+        }
+    }
+
+    /** Exception thrown when an AI suggestion fails validation or processing. */
+    public static class SuggestionFailedException extends RuntimeException {
+        public SuggestionFailedException(String message) { super(message); }
+        public SuggestionFailedException(String message, Throwable cause) { super(message, cause); }
+    }
+
+    /** Exception thrown when entity validation fails before save. */
+    public static class SaveValidationException extends RuntimeException {
+        public SaveValidationException(String message) { super(message); }
     }
 
     @Embeddable
