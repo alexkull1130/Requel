@@ -4,11 +4,14 @@ import com.rreganjr.requel.project.Requirement;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.util.*;
+import java.util.logging.Logger;
 
 /** Persistent aggregate; transitions enforce review invalidation and approval prerequisites. */
 @Entity
 @Table(name = "workflow_requirements")
 public class RequirementImpl implements Requirement {
+    private static final Logger log = Logger.getLogger(RequirementImpl.class.getName());
+    
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY) private Long id;
     @Version private long version;
     @Column(name = "project_id", nullable = false) private Long projectId;
@@ -44,10 +47,13 @@ public class RequirementImpl implements Requirement {
         if (status == Status.PUBLISHED) throw new IllegalStateException("Published requirements cannot be edited.");
         String next = validated(text);
         if (!next.equals(shallText)) {
+            String oldText = shallText;
             shallText = next;
             reviews.clear();
             status = Status.DRAFT;
             touch();
+            log.info(() -> String.format("Requirement %d revised. Old text length: %d, New text length: %d", 
+                id, oldText.length(), next.length()));
         }
     }
     /** The product manager's decision about a generated draft. */
@@ -56,9 +62,13 @@ public class RequirementImpl implements Requirement {
     /** Record a decision while preserving this requirement's link to its source idea. */
     public void reviewBreakdown(BreakdownAction action, String revisedText, String feedback) {
         if (status != Status.DRAFT) throw new IllegalStateException("Only drafts can be reviewed in a breakdown.");
+        log.info(() -> String.format("Requirement %d breakdown review: %s", id, action));
         switch (action) {
             case REVISE -> revise(revisedText);
-            case REJECT -> status = Status.REJECTED;
+            case REJECT -> {
+                status = Status.REJECTED;
+                touch();
+            }
             case KEEP -> { /* Keep the original draft. */ }
         }
         breakdownAction = action;
@@ -72,6 +82,7 @@ public class RequirementImpl implements Requirement {
         if (status != Status.DRAFT && status != Status.IN_REVIEW && status != Status.REJECTED)
             throw new IllegalStateException("Reopen this requirement before reviewing it.");
         if (result == null || result == Result.NOT_REVIEWED) throw new IllegalArgumentException("Choose PASSED or FAILED.");
+        log.info(() -> String.format("Requirement %d reviewed by %s (%s): %s", id, username, department, result));
         reviews.put(Objects.requireNonNull(department), new Review(result, comments, username, role));
         status = reviews.values().stream().anyMatch(r -> r.result == Result.FAILED) ? Status.REJECTED : Status.IN_REVIEW;
         touch();
@@ -81,11 +92,13 @@ public class RequirementImpl implements Requirement {
     }
     public void approve() {
         if (status != Status.IN_REVIEW || !allReviewsPassed()) throw new IllegalStateException("All three department reviews must pass before approval.");
+        log.info(() -> String.format("Requirement %d approved", id));
         status = Status.APPROVED;
         touch();
     }
     public void reopen() {
         if (status != Status.APPROVED && status != Status.REJECTED) throw new IllegalStateException("Only approved or rejected requirements can be reopened.");
+        log.info(() -> String.format("Requirement %d reopened from %s", id, status));
         reviews.clear();
         status = Status.DRAFT;
         touch();
@@ -106,7 +119,9 @@ public class RequirementImpl implements Requirement {
         if (value != null && !value.isBlank()) {
             if (value.strip().length() > 255) throw new IllegalArgumentException("Requirement ID is too long.");
             if (status == Status.PUBLISHED) throw new IllegalStateException("Published requirements cannot be edited.");
+            String oldCode = requirementCode;
             requirementCode = value.strip();
+            log.info(() -> String.format("Requirement %d code changed from '%s' to '%s'", id, oldCode, requirementCode));
         }
     }
 
