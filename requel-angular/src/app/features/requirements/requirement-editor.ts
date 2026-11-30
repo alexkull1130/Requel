@@ -475,7 +475,7 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
     this.route.paramMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(async params => {
       this.projectName = params.get('name') ?? '';
       const idParam = params.get('requirementId') ?? '';
-      const newIsNew = this.route.snapshot.routeConfig?.path === 'new' || idParam === 'new';
+      const newIsNew = !idParam || idParam === 'new';
 
       if (newIsNew) {
         this.isNew.set(true);
