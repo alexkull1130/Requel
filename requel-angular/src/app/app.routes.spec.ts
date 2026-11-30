@@ -34,6 +34,8 @@ const EXPECTED = [
 const ADMIN = ['users', 'users/:username', 'global-tags', 'tag-categories', 'dictionary', 'maintenance'];
 const EDITORS = [
   'account', 'users/:username', 'projects/new', 'projects/:name/edit',
+  'projects/:name/requirements/new', 'projects/:name/requirements/:requirementId',
+  'projects/:name/requirements/:requirementId/edit',
   'projects/:name/stakeholders/:stakeholderId', 'projects/:name/goals/:goalId',
   'projects/:name/stories/:storyId', 'projects/:name/actors/:actorId',
   'projects/:name/scenarios/:scenarioId', 'projects/:name/use-cases/:useCaseId',

@@ -148,6 +148,7 @@ export class RequirementListComponent implements OnInit {
       { label: 'Approved', value: 'APPROVED' as RequirementStatus },
       { label: 'Published', value: 'PUBLISHED' as RequirementStatus },
       { label: 'Rejected', value: 'REJECTED' as RequirementStatus },
+      { label: 'Uploaded to Jama', value: 'UPLOADED_TO_JAMA' as RequirementStatus },
     ]
   ];
 

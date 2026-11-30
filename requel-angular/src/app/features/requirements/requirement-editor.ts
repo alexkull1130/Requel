@@ -18,7 +18,7 @@
  * along with Requel. If not, see <http://www.gnu.org/licenses/>.
  *
  */
-import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, OnDestroy, OnInit, signal, ViewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, inject, OnDestroy, OnInit, signal, ViewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { NgIf, NgTemplateOutlet } from '@angular/common';
 import { DatePipe } from '@angular/common';
@@ -175,7 +175,7 @@ const STALE_VERSION_MESSAGE =
             }
           </div>
 
-          <!-- Approve / Publish Actions -->
+          <!-- Approve / Publish / Upload Actions -->
           @if (reqStatus() === 'IN_REVIEW' && allReviewsPassed() && canApproveUser()) {
             <div class="review-actions">
               <hr />
@@ -184,12 +184,16 @@ const STALE_VERSION_MESSAGE =
             </div>
           }
           @if ((reqStatus() === 'APPROVED' && canPublishUser()) ||
-               ((reqStatus() === 'APPROVED' || reqStatus() === 'REJECTED') && canApproveUser())) {
+               ((reqStatus() === 'APPROVED' || reqStatus() === 'REJECTED' || reqStatus() === 'UPLOADED_TO_JAMA') && canApproveUser())) {
             <div class="review-actions">
               <hr />
               @if (reqStatus() === 'APPROVED' && canPublishUser()) {
                 <p-button label="Publish to Jama" icon="pi pi-upload" severity="info"
                           data-testid="req-publish" (onClick)="onPublish()" />
+              }
+              @if (reqStatus() === 'APPROVED' && canUploadToJamaUser()) {
+                <p-button label="Upload to Jama Connect" icon="pi pi-cloud-upload" severity="success"
+                          data-testid="req-upload-jama" (onClick)="onUploadToJama()" />
               }
               @if (canApproveUser()) {
                 <p-button label="Reopen for Review" icon="pi pi-undo" severity="secondary" [outlined]="true"
@@ -328,6 +332,11 @@ const STALE_VERSION_MESSAGE =
 
       <!-- Shared templates -->
       <ng-template #detailsFields>
+        @if (detailsLocked()) {
+          <p class="text-muted" data-testid="req-details-locked">
+            Its status is {{ getStatusLabel(reqStatus()) }}, so the requirement details are read-only.
+          </p>
+        }
         <app-field label="Requirement ID" helper="Auto-generated if left blank."
                    [control]="detailsForm.controls.requirementId"
                    [submitted]="submitted()">
@@ -458,6 +467,11 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
   readonly reqStatus = computed(() => this.requirement()?.status ?? 'DRAFT');
   readonly allReviewsPassed = computed(() => this.requirement()?.allReviewsPassed ?? false);
   readonly canEdit = computed(() => this.permissionService.canEdit('Requirement'));
+  readonly detailsLocked = computed(() => {
+    const status = this.requirement()?.status;
+    return status === 'APPROVED' || status === 'PUBLISHED' || status === 'UPLOADED_TO_JAMA';
+  });
+  readonly detailsEditable = computed(() => !this.detailsLocked());
   readonly canDelete = computed(() => this.permissionService.canDelete('Requirement'));
   readonly isShallTextEditable = isShallTextEditable;
   /** Shall statement history for display, newest first; empty when the response carried none. */
@@ -485,11 +499,21 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
     }
   ];
 
+  constructor() {
+    effect(() => {
+      if (this.detailsLocked()) {
+        this.detailsForm.disable({ emitEvent: false });
+      } else {
+        this.detailsForm.enable({ emitEvent: false });
+      }
+    });
+  }
+
   ngOnInit(): void {
     this.route.paramMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(async params => {
       this.projectName = params.get('name') ?? '';
       const idParam = params.get('requirementId') ?? '';
-      const newIsNew = this.route.snapshot.routeConfig?.path === 'new' || idParam === 'new';
+      const newIsNew = !idParam || idParam === 'new';
 
       if (newIsNew) {
         this.isNew.set(true);
@@ -582,10 +606,14 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
   }
 
   canSave(): boolean {
-    return this.detailsForm.valid && this.detailsForm.dirty && !this.saving();
+    return this.canEdit() && this.detailsEditable() && this.detailsForm.valid && this.detailsForm.dirty && !this.saving();
   }
 
   async onStepCommit(request: WizardCommitRequest): Promise<void> {
+    if (!this.canEdit() || !this.detailsEditable()) {
+      request.fail('This requirement is read-only and cannot be saved.');
+      return;
+    }
     if (request.step.key !== 'details') {
       request.complete();
       return;
@@ -612,6 +640,9 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
   }
 
   private async saveDetails(): Promise<CommandResult<unknown>> {
+    if (!this.canEdit() || !this.detailsEditable()) {
+      return { success: false, entityType: 'Requirement', entity: null, error: 'This requirement is read-only and cannot be saved.', violations: null };
+    }
     this.saving.set(true);
     this.showError(null);
     try {
@@ -664,6 +695,7 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
   }
 
   async onSave(): Promise<void> {
+    if (!this.canEdit() || !this.detailsEditable() || this.saving()) return;
     this.submitted.set(true);
     if (this.detailsForm.invalid) { this.detailsForm.markAllAsTouched(); return; }
     if (!this.confirmClearingReviews()) return;
@@ -738,6 +770,11 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
   canPublishUser(): boolean {
     const userRoles = this.permissionService.getRoles();
     return canPublish(userRoles);
+  }
+
+  canUploadToJamaUser(): boolean {
+    const userRoles = this.permissionService.getRoles();
+    return userRoles.includes('Analyst') || userRoles.includes('ProductManager');
   }
 
   openReviewDialog(dept: ReviewDepartment): void {
@@ -818,6 +855,18 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
       this.messageService.add({ severity: 'success', summary: 'Published', detail: 'Requirement published to Jama Connect.' });
     } catch (e: any) {
       this.showError(e.error?.message ?? 'Publish failed.');
+    }
+  }
+
+  async onUploadToJama(): Promise<void> {
+    if (!confirm('Upload to Jama Connect? This will mark the requirement as uploaded.')) return;
+    try {
+      const result = await this.requirementService.uploadToJama(this.projectName, this.requirementId!, this.version!);
+      this.requirement.set(result);
+      this.version = result.version;
+      this.messageService.add({ severity: 'success', summary: 'Uploaded', detail: 'Requirement uploaded to Jama Connect.' });
+    } catch (e: any) {
+      this.showError(e.error?.message ?? 'Upload failed.');
     }
   }
 

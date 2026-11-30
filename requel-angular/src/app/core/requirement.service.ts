@@ -22,7 +22,7 @@ import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../environments/environment';
-import { BreakdownDecision, RequirementDto, IdeaDto, OverlapComparisonDto, RequirementStatus } from '../models/requirement';
+import { AiRevisionPreview, BreakdownDecision, RequirementDto, IdeaDto, OverlapComparisonDto, RequirementStatus } from '../models/requirement';
 
 @Injectable({ providedIn: 'root' })
 export class RequirementService {
@@ -74,6 +74,12 @@ export class RequirementService {
   async reopenForReview(projectName: string, requirementId: number, version: number): Promise<RequirementDto> {
     const params = new HttpParams().set('projectName', projectName);
     return firstValueFrom(this.http.post<RequirementDto>(`${this.base}/${requirementId}/reopen`, { version }, { params }));
+  }
+
+  /** Upload to Jama Connect (faux - moves to UPLOADED_TO_JAMA status). */
+  async uploadToJama(projectName: string, requirementId: number, version: number): Promise<RequirementDto> {
+    const params = new HttpParams().set('projectName', projectName);
+    return firstValueFrom(this.http.post<RequirementDto>(`${this.base}/${requirementId}/upload-to-jama`, { version }, { params }));
   }
 
   /** Publish to Jama Connect (UC-10, Analyst only). */
@@ -136,6 +142,12 @@ export class RequirementService {
   async deleteIdea(projectName: string, ideaId: number, version: number): Promise<void> {
     const params = new HttpParams().set('projectName', projectName).set('version', version);
     return firstValueFrom(this.http.delete<void>(`${this.base}/ideas/${ideaId}`, { params }));
+  }
+
+  /** Preview an AI revision without changing the persisted requirement. */
+  async previewBreakdownRevision(projectName: string, ideaId: number, requirementId: number, feedback: string, expectedIdeaVersion: number, expectedRequirementVersion: number): Promise<AiRevisionPreview> {
+    const params = new HttpParams().set('projectName', projectName);
+    return firstValueFrom(this.http.post<AiRevisionPreview>(`${this.base}/ideas/${ideaId}/requirements/${requirementId}/ai-preview`, { feedback, expectedIdeaVersion, expectedRequirementVersion }, { params }));
   }
 
   /** Review breakdown: keep/reject/revise derived requirements (UC-03). */

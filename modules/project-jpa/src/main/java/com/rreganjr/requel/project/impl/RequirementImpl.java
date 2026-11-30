@@ -5,11 +5,15 @@ import com.rreganjr.requel.project.RequirementRevision;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.util.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** Persistent aggregate; transitions enforce review invalidation and approval prerequisites. */
 @Entity
 @Table(name = "workflow_requirements")
 public class RequirementImpl implements Requirement {
+    private static final Logger log = LoggerFactory.getLogger(RequirementImpl.class);
+
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY) private Long id;
     @Version private long version;
     @Column(name = "project_id", nullable = false) private Long projectId;
@@ -37,7 +41,9 @@ public class RequirementImpl implements Requirement {
     }
     public RequirementImpl(Long projectId, IdeaImpl idea, String text, String username) {
         this.idea = idea;
-        this.projectId = Objects.requireNonNull(projectId);
+        if (projectId == null) throw new IllegalArgumentException("A project ID is required.");
+        if (username == null || username.isBlank()) throw new IllegalArgumentException("A requirement needs a creator.");
+        this.projectId = projectId;
         this.shallText = validated(text);
         this.createdBy = username;
         this.createdAt = this.updatedAt = Instant.now();
@@ -49,21 +55,22 @@ public class RequirementImpl implements Requirement {
     }
     /**
      * Replace the shall statement on behalf of a workflow step (e.g. a breakdown revision) that has
-     * no named reviewer. Allowed in any status except PUBLISHED. A changed text is recorded as a new
-     * revision, clears every department review and returns the requirement to DRAFT.
+     * no named reviewer. Refused while the requirement is read-only (approved, published or uploaded).
+     * A changed text is recorded as a new revision, clears every department review and returns the
+     * requirement to DRAFT.
      *
      * @param text the new shall statement; must not be blank
      */
     public void revise(String text) {
-        if (status == Status.PUBLISHED) throw new IllegalStateException("Published requirements cannot be edited.");
+        requireEditable();
         applyRevision(validated(text), null, null, null);
     }
 
     /**
-     * Save a reviewer's new version of the shall statement. Only DRAFT, IN_REVIEW and REJECTED
-     * requirements can be edited this way; an APPROVED requirement must be reopened first. A changed
-     * text is appended to the revision history, clears every department review and returns the
-     * requirement to DRAFT. Text equal to the current statement (after stripping) records nothing.
+     * Save a reviewer's new version of the shall statement. Refused while the requirement is
+     * read-only (approved, published or uploaded); it must be reopened first. A changed text is
+     * appended to the revision history, clears every department review and returns the requirement
+     * to DRAFT. Text equal to the current statement (after stripping) records nothing.
      * Authorisation of the reviewer's role is the caller's responsibility.
      *
      * @param text      the new shall statement; must not be blank
@@ -73,8 +80,7 @@ public class RequirementImpl implements Requirement {
      * @return true if a new version was recorded, false if the text was unchanged
      */
     public boolean saveShallTextVersion(String text, String username, String role, String rationale) {
-        if (status != Status.DRAFT && status != Status.IN_REVIEW && status != Status.REJECTED)
-            throw new IllegalStateException("Reopen this requirement before editing its shall statement.");
+        requireEditable();
         if (username == null || username.isBlank())
             throw new IllegalArgumentException("A new version needs the reviewer who saved it.");
         return applyRevision(validated(text), username.strip(), role, rationale);
@@ -87,20 +93,24 @@ public class RequirementImpl implements Requirement {
             revisions.add(new ShallTextRevision(1, shallText, createdBy, null, null, createdAt));
         }
         int number = revisions.get(revisions.size() - 1).getRevisionNumber() + 1;
+        int oldTextLength = shallText.length();
         shallText = next;
         reviews.clear();
         status = Status.DRAFT;
         touch();
         String note = rationale == null || rationale.isBlank() ? null : rationale.strip();
         revisions.add(new ShallTextRevision(number, next, username, role, note, updatedAt));
+        log.info("Requirement {} revised (revision={}, oldTextLength={}, newTextLength={})", id, number, oldTextLength, next.length());
         return true;
     }
+
     /** The product manager's decision about a generated draft. */
     public enum BreakdownAction { KEEP, REJECT, REVISE }
 
     /** Record a decision while preserving this requirement's link to its source idea. */
     public void reviewBreakdown(BreakdownAction action, String revisedText, String feedback) {
         if (status != Status.DRAFT) throw new IllegalStateException("Only drafts can be reviewed in a breakdown.");
+        if (action == null) throw new IllegalArgumentException("A breakdown decision is required.");
         switch (action) {
             case REVISE -> revise(revisedText);
             case REJECT -> status = Status.REJECTED;
@@ -109,6 +119,7 @@ public class RequirementImpl implements Requirement {
         breakdownAction = action;
         breakdownFeedback = feedback == null || feedback.isBlank() ? null : feedback.strip();
         touch();
+        log.info("Requirement {} breakdown reviewed (action={})", id, action);
     }
     public BreakdownAction getBreakdownAction() { return breakdownAction; }
     public String getBreakdownFeedback() { return breakdownFeedback; }
@@ -120,6 +131,7 @@ public class RequirementImpl implements Requirement {
         reviews.put(Objects.requireNonNull(department), new Review(result, comments, username, role));
         status = reviews.values().stream().anyMatch(r -> r.result == Result.FAILED) ? Status.REJECTED : Status.IN_REVIEW;
         touch();
+        log.info("Requirement {} reviewed (reviewer={}, department={}, result={})", id, username, department, result);
     }
     public boolean allReviewsPassed() {
         return Arrays.stream(Department.values()).allMatch(d -> reviews.containsKey(d) && reviews.get(d).result == Result.PASSED);
@@ -128,11 +140,20 @@ public class RequirementImpl implements Requirement {
         if (status != Status.IN_REVIEW || !allReviewsPassed()) throw new IllegalStateException("All three department reviews must pass before approval.");
         status = Status.APPROVED;
         touch();
+        log.info("Requirement {} approved", id);
     }
     public void reopen() {
-        if (status != Status.APPROVED && status != Status.REJECTED) throw new IllegalStateException("Only approved or rejected requirements can be reopened.");
+        if (status != Status.APPROVED && status != Status.REJECTED && status != Status.UPLOADED_TO_JAMA) throw new IllegalStateException("Only approved, rejected, or uploaded requirements can be reopened.");
+        Status previousStatus = status;
         reviews.clear();
         status = Status.DRAFT;
+        touch();
+        log.info("Requirement {} reopened (previousStatus={})", id, previousStatus);
+    }
+    /** Faux upload to Jama Connect - moves requirement to uploaded state. */
+    public void uploadToJama() {
+        if (status != Status.APPROVED) throw new IllegalStateException("Only approved requirements can be uploaded to Jama Connect.");
+        status = Status.UPLOADED_TO_JAMA;
         touch();
     }
     private void touch() { updatedAt = Instant.now(); }
@@ -150,12 +171,26 @@ public class RequirementImpl implements Requirement {
     @Override
     public List<ShallTextRevision> getShallTextRevisions() { return Collections.unmodifiableList(revisions); }
     public String getRequirementCode() { return requirementCode == null ? "REQ-" + id : requirementCode; }
+    /** The human-readable ID follows the same edit lock as the wording. */
     public void setRequirementCode(String value) {
+        requireEditable();
         if (value != null && !value.isBlank()) {
-            if (value.strip().length() > 255) throw new IllegalArgumentException("Requirement ID is too long.");
-            if (status == Status.PUBLISHED) throw new IllegalStateException("Published requirements cannot be edited.");
-            requirementCode = value.strip();
+            String next = value.strip();
+            if (next.length() > 255) throw new IllegalArgumentException("Requirement ID is too long.");
+            if (!next.equals(requirementCode)) {
+                requirementCode = next;
+                log.info("Requirement {} code changed", id);
+            }
         }
+    }
+
+    private void requireEditable() {
+        if (status == Status.APPROVED)
+            throw new IllegalStateException("Approved requirements are read-only. Reopen for review before editing.");
+        if (status == Status.PUBLISHED)
+            throw new IllegalStateException("Published requirements are read-only and cannot be edited.");
+        if (status == Status.UPLOADED_TO_JAMA)
+            throw new IllegalStateException("Uploaded requirements are read-only. Reopen for review before editing.");
     }
 
     @Embeddable

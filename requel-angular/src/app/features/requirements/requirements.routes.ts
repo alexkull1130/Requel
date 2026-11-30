@@ -38,18 +38,21 @@ export const REQUIREMENTS_ROUTES: Routes = [
     title: 'New requirement',
     data: routeData({ section: 'project', breadcrumb: 'New requirement' }),
     loadComponent: () => import('./requirement-editor').then(m => m.RequirementEditorComponent),
+    canDeactivate: [dirtyCheckGuard],
   },
   {
     path: 'projects/:name/requirements/:requirementId',
     title: 'Requirement',
     data: routeData({ section: 'project', breadcrumb: 'Requirement' }),
     loadComponent: () => import('./requirement-editor').then(m => m.RequirementEditorComponent),
+    canDeactivate: [dirtyCheckGuard],
   },
   {
     path: 'projects/:name/requirements/:requirementId/edit',
     title: 'Edit requirement',
     data: routeData({ section: 'project', breadcrumb: 'Edit requirement' }),
     loadComponent: () => import('./requirement-editor').then(m => m.RequirementEditorComponent),
+    canDeactivate: [dirtyCheckGuard],
   },
   {
     path: 'projects/:name/ideas',

@@ -42,7 +42,14 @@ import { DirtyCheckable } from '../../core/dirty-check.guard';
 import { AnnouncerService } from '../../core/announcer.service';
 import { ProjectService } from '../../core/project.service';
 import { RequirementService } from '../../core/requirement.service';
-import { BreakdownAction, IdeaDto, IdeaStatus, getStatusLabel, getStatusSeverity } from '../../models/requirement';
+import { BreakdownAction, BreakdownProposal, IdeaDto, IdeaStatus, getStatusLabel, getStatusSeverity } from '../../models/requirement';
+
+/** One proposal's AI revision request, tied to the inputs and versions it was asked for. */
+type AiPreviewRowState = {
+  pending: boolean; error: string | null; suggestion: string | null; projectName: string; requestId: number;
+  ideaId: number; ideaVersion: number; requirementId: number; requirementVersion: number; feedback: string;
+  action: BreakdownAction | undefined; manualText: string;
+};
 
 /** How often a generating idea is re-read, and for how long before the page stops asking. */
 export const POLL_INTERVAL_MS = 3000;
@@ -177,17 +184,46 @@ const IDEA_STATUS_LABELS: Record<IdeaStatus, string> = {
                     <span class="req-id">{{ req.requirementId }}</span>
                     <p-select [(ngModel)]="breakdownDecisions[req.id]" [options]="breakdownActions" optionValue="value"
                               [ariaLabel]="'Decision for ' + req.requirementId" placeholder="Choose"
-                              [disabled]="submittingBreakdown()" [style]="{ width: '9rem' }" />
+                              [disabled]="submittingBreakdown()" (ngModelChange)="onBreakdownActionChange(req, $event)"
+                              [style]="{ width: '9rem' }" />
                   </div>
                   <div class="breakdown-text">{{ req.shallText }}</div>
                   @if (breakdownDecisions[req.id] === 'REVISE') {
                     <textarea pTextarea [(ngModel)]="revisedTexts[req.id]" [disabled]="submittingBreakdown()"
+                              (ngModelChange)="onManualTextChange(req, $event)"
                               [attr.aria-label]="'Revised statement for ' + req.requirementId" rows="2"
                               placeholder="Revised shall statement…"></textarea>
                   }
                   <label [for]="'feedback-' + req.id">Feedback (optional)</label>
                   <textarea pTextarea [id]="'feedback-' + req.id" [(ngModel)]="feedback[req.id]"
+                            (ngModelChange)="onFeedbackChange(req, $event)"
                             [disabled]="submittingBreakdown()" rows="2"></textarea>
+                  @if (breakdownDecisions[req.id] === 'REVISE') {
+                    <p class="text-muted">To ask AI for a revision, enter feedback above. Nothing is saved until you submit the review.</p>
+                    <p-button label="Request AI revision" icon="pi pi-refresh" size="small"
+                              [attr.data-testid]="'ai-revision-request-' + req.id"
+                              [disabled]="!canRequestAiRevision(req)" [loading]="isAiPreviewPending(req)"
+                              (onClick)="requestAiRevision(req)" />
+                    @if (isAiPreviewPending(req)) {
+                      <p role="status" aria-live="polite">Generating a suggestion. Your edits are preserved.</p>
+                    }
+                    @if (aiPreviewState(req); as preview) {
+                      @if (preview.error) {
+                        <p class="ai-preview-error" role="alert">{{ preview.error }}</p>
+                      }
+                      @if (preview.suggestion) {
+                        <section class="ai-preview-suggestion" [attr.aria-label]="'AI suggestion for ' + req.requirementId"
+                                 [attr.data-testid]="'ai-revision-suggestion-' + req.id" aria-live="polite">
+                          <strong>AI suggestion (not saved)</strong>
+                          <p>{{ preview.suggestion }}</p>
+                          <p-button label="Accept wording" size="small" [disabled]="submittingBreakdown()"
+                                    (onClick)="acceptAiSuggestion(req)" />
+                          <p-button label="Discard suggestion" size="small" severity="secondary" [outlined]="true"
+                                    [disabled]="submittingBreakdown()" (onClick)="discardAiSuggestion(req)" />
+                        </section>
+                      }
+                    }
+                  }
                 </div>
               }
               <div class="form-actions">
@@ -243,6 +279,9 @@ const IDEA_STATUS_LABELS: Record<IdeaStatus, string> = {
     .breakdown-text { font-style: italic; color: var(--p-text-secondary-color); }
     .breakdown-item label { display: block; margin-top: 0.75rem; }
     .breakdown-item textarea { width: 100%; margin-top: 0.5rem; }
+    .ai-preview-suggestion { margin-top: 0.75rem; padding: 0.75rem; border-left: 3px solid var(--p-primary-color); background: var(--p-content-hover-background); }
+    .ai-preview-suggestion p { white-space: pre-wrap; }
+    .ai-preview-error { color: var(--p-red-500); margin: 0.5rem 0; }
     .req-id { font-family: monospace; font-weight: 600; color: var(--p-primary-color); }
     .requirements-header { display: flex; justify-content: space-between; align-items: baseline; }
     .requirement-rows { list-style: none; padding: 0; margin: 0.5rem 0 0; }
@@ -299,6 +338,10 @@ export class IdeaEditorComponent implements OnInit, DirtyCheckable {
   breakdownDecisions: Record<number, BreakdownAction> = {};
   feedback: Record<number, string> = {};
   revisedTexts: Record<number, string> = {};
+  private readonly aiPreviewRows = signal<Record<number, AiPreviewRowState>>({});
+  private aiPreviewRequestId = 0;
+  private readonly aiPreviewRequests = signal<Record<number, number>>({});
+  readonly hasPendingAiPreview = computed(() => Object.keys(this.aiPreviewRequests()).length > 0);
   readonly breakdownActions = [
     { label: 'Keep', value: 'KEEP' },
     { label: 'Reject', value: 'REJECT' },
@@ -320,7 +363,11 @@ export class IdeaEditorComponent implements OnInit, DirtyCheckable {
   private pollStartedAt = 0;
 
   constructor() {
-    this.destroyRef.onDestroy(() => this.stopPolling());
+    this.destroyRef.onDestroy(() => {
+      this.stopPolling();
+      this.aiPreviewRows.set({});
+      this.aiPreviewRequests.set({});
+    });
     this.form.controls.projectName.valueChanges.pipe(takeUntilDestroyed())
       .subscribe(() => this.takenName.set(null));
   }
@@ -496,15 +543,112 @@ export class IdeaEditorComponent implements OnInit, DirtyCheckable {
     this.breakdownDecisions = {};
     this.revisedTexts = {};
     this.feedback = {};
+    this.aiPreviewRows.set({});
+    this.aiPreviewRequests.set({});
   }
+
+  // ---- AI revision previews (nothing is saved until the review is submitted) ----
+
+  /** A preview only applies while the idea, the proposal and the inputs it was asked for are unchanged. */
+  private isCurrentAiPreviewRow(row: AiPreviewRowState): boolean {
+    const currentIdea = this.idea();
+    const proposal = currentIdea?.derivedRequirements?.find(req => req.id === row.requirementId);
+    return !!currentIdea && this.projectName === row.projectName && !!currentIdea.canReviewBreakdown
+      && currentIdea.id === row.ideaId && currentIdea.version === row.ideaVersion
+      && proposal?.version === row.requirementVersion
+      && this.breakdownDecisions[row.requirementId] === row.action
+      && (this.feedback[row.requirementId] ?? '').trim() === row.feedback
+      && (this.revisedTexts[row.requirementId] ?? '') === row.manualText;
+  }
+
+  aiPreviewState(req: BreakdownProposal): AiPreviewRowState | null {
+    const row = this.aiPreviewRows()[req.id];
+    return row && this.isCurrentAiPreviewRow(row) ? row : null;
+  }
+
+  private isActiveAiPreviewRequest(row: AiPreviewRowState): boolean {
+    return this.aiPreviewRows()[row.requirementId] === row
+      && this.aiPreviewRequests()[row.requirementId] === row.requestId && this.isCurrentAiPreviewRow(row);
+  }
+
+  isAiPreviewPending(req: BreakdownProposal): boolean { return this.aiPreviewRequests()[req.id] != null; }
+
+  private invalidateAiPreview(requirementId: number): void {
+    const rows = this.aiPreviewRows();
+    if (!(requirementId in rows)) return;
+    const { [requirementId]: _discarded, ...remaining } = rows;
+    this.aiPreviewRows.set(remaining);
+  }
+
+  onBreakdownActionChange(req: BreakdownProposal, action: BreakdownAction): void {
+    this.breakdownDecisions[req.id] = action;
+    this.invalidateAiPreview(req.id);
+  }
+  onFeedbackChange(req: BreakdownProposal, value: string): void {
+    this.feedback[req.id] = value;
+    this.invalidateAiPreview(req.id);
+  }
+  onManualTextChange(req: BreakdownProposal, value: string): void {
+    this.revisedTexts[req.id] = value;
+    this.invalidateAiPreview(req.id);
+  }
+
+  canRequestAiRevision(req: BreakdownProposal): boolean {
+    return !!this.idea()?.canReviewBreakdown && this.breakdownDecisions[req.id] === 'REVISE'
+      && !!this.feedback[req.id]?.trim() && !this.submittingBreakdown() && !this.isAiPreviewPending(req);
+  }
+
+  async requestAiRevision(req: BreakdownProposal): Promise<void> {
+    if (!this.canRequestAiRevision(req)) return;
+    const currentIdea = this.idea();
+    if (!currentIdea) return;
+    const row: AiPreviewRowState = {
+      pending: true, error: null, suggestion: null, projectName: this.projectName,
+      requestId: ++this.aiPreviewRequestId, ideaId: currentIdea.id, ideaVersion: currentIdea.version,
+      requirementId: req.id, requirementVersion: req.version, feedback: this.feedback[req.id].trim(),
+      action: this.breakdownDecisions[req.id], manualText: this.revisedTexts[req.id] ?? '',
+    };
+    this.aiPreviewRequests.update(requests => ({ ...requests, [req.id]: row.requestId }));
+    this.aiPreviewRows.update(rows => ({ ...rows, [req.id]: row }));
+    try {
+      const preview = await this.requirementService.previewBreakdownRevision(this.projectName, row.ideaId,
+        row.requirementId, row.feedback, row.ideaVersion, row.requirementVersion);
+      if (!this.isActiveAiPreviewRequest(row)) return;
+      if (preview.ideaVersion !== row.ideaVersion || preview.requirementVersion !== row.requirementVersion) {
+        this.invalidateAiPreview(req.id);
+        return;
+      }
+      this.aiPreviewRows.update(rows => ({ ...rows, [req.id]: { ...row, pending: false, suggestion: preview.revisedShall } }));
+    } catch (e) {
+      if (!this.isActiveAiPreviewRequest(row)) return;
+      this.aiPreviewRows.update(rows => ({ ...rows, [req.id]: {
+        ...row, pending: false, error: 'AI revision could not be generated: ' + messageFor(e, 'Please try again.'),
+      } }));
+    } finally {
+      if (this.aiPreviewRequests()[req.id] === row.requestId) {
+        const { [req.id]: _finished, ...remaining } = this.aiPreviewRequests();
+        this.aiPreviewRequests.set(remaining);
+      }
+    }
+  }
+
+  acceptAiSuggestion(req: BreakdownProposal): void {
+    const row = this.aiPreviewState(req);
+    if (!row?.suggestion || row.pending || !this.idea()?.canReviewBreakdown || this.submittingBreakdown()) return;
+    this.revisedTexts[req.id] = row.suggestion;
+    this.invalidateAiPreview(req.id);
+  }
+
+  discardAiSuggestion(req: BreakdownProposal): void { this.invalidateAiPreview(req.id); }
 
   rejectAll(): void {
     for (const draft of this.derivedRequirements()) this.breakdownDecisions[draft.id] = 'REJECT';
+    this.aiPreviewRows.set({});
   }
 
   canSubmitBreakdown(): boolean {
     const drafts = this.derivedRequirements();
-    return !!this.idea()?.canReviewBreakdown && !this.submittingBreakdown() && drafts.length > 0
+    return !!this.idea()?.canReviewBreakdown && !this.submittingBreakdown() && !this.hasPendingAiPreview() && drafts.length > 0
       && drafts.every(({ id }) => this.breakdownDecisions[id]
         && (this.breakdownDecisions[id] !== 'REVISE' || !!this.revisedTexts[id]?.trim()));
   }
