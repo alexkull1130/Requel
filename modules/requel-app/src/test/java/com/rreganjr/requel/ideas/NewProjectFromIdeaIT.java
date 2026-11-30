@@ -33,7 +33,6 @@ import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
@@ -65,7 +64,7 @@ import com.rreganjr.requel.project.Project;
 @Import(NewProjectFromIdeaIT.StubAi.class)
 public class NewProjectFromIdeaIT extends AbstractIntegrationTestCase {
 
-	@TestConfiguration
+	// Import explicitly above. The legacy XML component scan also picks up @TestConfiguration.
 	static class StubAi {
 		@Bean
 		@Primary

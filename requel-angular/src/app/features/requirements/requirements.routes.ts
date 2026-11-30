@@ -19,26 +19,42 @@
  *
  */
 import { Routes } from '@angular/router';
-import { RequirementListComponent } from './requirement-list';
-import { RequirementEditorComponent } from './requirement-editor';
-import { IdeaEditorComponent } from '../ideas/idea-editor';
+import { dirtyCheckGuard } from '../../core/dirty-check.guard';
+import { routeData } from '../../core/route-data';
+
+const requirementEditor = () => import('./requirement-editor').then(m => m.RequirementEditorComponent);
+const ideaEditor = () => import('../ideas/idea-editor').then(m => m.IdeaEditorComponent);
+const requirements = routeData({ section: 'project', breadcrumb: 'Requirements' });
+const ideas = routeData({ section: 'project', breadcrumb: 'Ideas' });
 
 export const REQUIREMENTS_ROUTES: Routes = [
   {
     path: 'projects/:name/requirements',
-    children: [
-      { path: '', component: RequirementListComponent },
-      { path: 'new', component: RequirementEditorComponent },
-      { path: ':requirementId', component: RequirementEditorComponent },
-      { path: ':requirementId/edit', component: RequirementEditorComponent },
-    ]
+    title: 'Requirements', data: requirements,
+    loadComponent: () => import('./requirement-list').then(m => m.RequirementListComponent),
   },
   {
-    path: 'projects/:name/ideas',
-    children: [
-      { path: 'new', component: IdeaEditorComponent },
-      { path: ':ideaId', component: IdeaEditorComponent },
-      { path: ':ideaId/edit', component: IdeaEditorComponent },
-    ]
-  }
+    path: 'projects/:name/requirements/new', title: 'New requirement', data: requirements,
+    loadComponent: requirementEditor, canDeactivate: [dirtyCheckGuard],
+  },
+  {
+    path: 'projects/:name/requirements/:requirementId', title: 'Requirement', data: requirements,
+    loadComponent: requirementEditor, canDeactivate: [dirtyCheckGuard],
+  },
+  {
+    path: 'projects/:name/requirements/:requirementId/edit', title: 'Edit requirement', data: requirements,
+    loadComponent: requirementEditor, canDeactivate: [dirtyCheckGuard],
+  },
+  {
+    path: 'projects/:name/ideas/new', title: 'New idea', data: ideas,
+    loadComponent: ideaEditor, canDeactivate: [dirtyCheckGuard],
+  },
+  {
+    path: 'projects/:name/ideas/:ideaId', title: 'Idea', data: ideas,
+    loadComponent: ideaEditor, canDeactivate: [dirtyCheckGuard],
+  },
+  {
+    path: 'projects/:name/ideas/:ideaId/edit', title: 'Edit idea', data: ideas,
+    loadComponent: ideaEditor, canDeactivate: [dirtyCheckGuard],
+  },
 ];

@@ -400,7 +400,7 @@ export class IdeaEditorComponent implements OnInit, OnDestroy, DirtyCheckable {
     this.route.paramMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(async params => {
       this.projectName = params.get('name') ?? '';
       const idParam = params.get('ideaId') ?? '';
-      const newIsNew = this.route.snapshot.routeConfig?.path === 'new' || idParam === 'new';
+      const newIsNew = !idParam || idParam === 'new';
 
       this.clearReviewInputs();
       if (newIsNew) {
