@@ -47,9 +47,9 @@ public class RequirementImpl implements Requirement {
         return text.strip();
     }
 
-    /** Applies a valid revision and invalidates reviews only when the text changes. */
+    /** Changing editable wording invalidates its previous reviews. */
     public void revise(String text) {
-        if (status == Status.PUBLISHED || status == Status.UPLOADED_TO_JAMA) throw new IllegalStateException("Published or uploaded requirements cannot be edited.");
+        requireEditable();
         String next = validated(text);
         if (next.equals(shallText)) return;
         int oldTextLength = shallText.length();
@@ -124,16 +124,26 @@ public class RequirementImpl implements Requirement {
     public Instant getUpdatedAt() { return updatedAt; }
     public Map<Department, Review> getReviews() { return Collections.unmodifiableMap(reviews); }
     public String getRequirementCode() { return requirementCode == null ? "REQ-" + id : requirementCode; }
+    /** The human-readable ID follows the same edit lock as the wording. */
     public void setRequirementCode(String value) {
+        requireEditable();
         if (value != null && !value.isBlank()) {
-            if (value.strip().length() > 255) throw new IllegalArgumentException("Requirement ID is too long.");
-            if (status == Status.PUBLISHED || status == Status.UPLOADED_TO_JAMA) throw new IllegalStateException("Published or uploaded requirements cannot be edited.");
             String next = value.strip();
+            if (next.length() > 255) throw new IllegalArgumentException("Requirement ID is too long.");
             if (!next.equals(requirementCode)) {
                 requirementCode = next;
                 log.info("Requirement {} code changed", id);
             }
         }
+    }
+
+    private void requireEditable() {
+        if (status == Status.APPROVED)
+            throw new IllegalStateException("Approved requirements are read-only. Reopen for review before editing.");
+        if (status == Status.PUBLISHED)
+            throw new IllegalStateException("Published requirements are read-only and cannot be edited.");
+        if (status == Status.UPLOADED_TO_JAMA)
+            throw new IllegalStateException("Uploaded requirements are read-only. Reopen for review before editing.");
     }
 
     @Embeddable
