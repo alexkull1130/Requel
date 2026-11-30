@@ -21,7 +21,7 @@
 import { EntityReferenceDto } from './entity-reference';
 
 /** Requirement status in the review workflow. */
-export type RequirementStatus = 'DRAFT' | 'IN_REVIEW' | 'APPROVED' | 'PUBLISHED' | 'REJECTED';
+export type RequirementStatus = 'DRAFT' | 'IN_REVIEW' | 'APPROVED' | 'PUBLISHED' | 'REJECTED' | 'UPLOADED_TO_JAMA';
 
 /** Department that performs a review. */
 export type ReviewDepartment = 'QUALITY' | 'FEASIBILITY' | 'TESTABILITY';
@@ -61,10 +61,12 @@ export interface RequirementDto {
   allReviewsPassed: boolean;
   allowedReviewDepartments: ReviewDepartment[];
   canApproveOrReopen: boolean;
-  /** Derived: true when status is APPROVED or PUBLISHED. */
+  /** Derived: true when status is APPROVED, PUBLISHED, or UPLOADED_TO_JAMA. */
   isApproved: boolean;
   /** Derived: true when status is PUBLISHED. */
   isPublished: boolean;
+  /** Derived: true when status is UPLOADED_TO_JAMA. */
+  isUploadedToJama: boolean;
 }
 
 export type BreakdownAction = 'KEEP' | 'REJECT' | 'REVISE';
@@ -141,6 +143,7 @@ export const REQUIREMENT_STATUS_OPTIONS: { value: RequirementStatus; label: stri
   { value: 'APPROVED', label: 'Approved', severity: 'success' },
   { value: 'PUBLISHED', label: 'Published', severity: 'success' },
   { value: 'REJECTED', label: 'Rejected', severity: 'danger' },
+  { value: 'UPLOADED_TO_JAMA', label: 'Uploaded to Jama', severity: 'success' },
 ];
 
 /** Review result display info. */

@@ -76,6 +76,12 @@ export class RequirementService {
     return firstValueFrom(this.http.post<RequirementDto>(`${this.base}/${requirementId}/reopen`, { version }, { params }));
   }
 
+  /** Upload to Jama Connect (faux - moves to UPLOADED_TO_JAMA status). */
+  async uploadToJama(projectName: string, requirementId: number, version: number): Promise<RequirementDto> {
+    const params = new HttpParams().set('projectName', projectName);
+    return firstValueFrom(this.http.post<RequirementDto>(`${this.base}/${requirementId}/upload-to-jama`, { version }, { params }));
+  }
+
   /** Publish to Jama Connect (UC-10, Analyst only). */
   async publishRequirement(projectName: string, requirementId: number, version: number): Promise<RequirementDto> {
     const params = new HttpParams().set('projectName', projectName);

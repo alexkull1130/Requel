@@ -10,9 +10,11 @@ import { ProjectService } from '../../core/project.service';
 import { PermissionService } from '../../core/permission.service';
 import { EventStreamService } from '../../core/event-stream.service';
 import { AnnouncerService } from '../../core/announcer.service';
-import { RequirementDto, RequirementStatus, ReviewDepartment } from '../../models/requirement';
+import { getStatusLabel, RequirementDto, RequirementStatus, ReviewDepartment } from '../../models/requirement';
 
 describe('Requirement review entry points', () => {
+  const lockedStatuses: RequirementStatus[] = ['APPROVED', 'PUBLISHED', 'UPLOADED_TO_JAMA'];
+
   function render(status: RequirementStatus, departments: ReviewDepartment[] = ['QUALITY'],
                   canApproveOrReopen = false, allReviewsPassed = false, canEdit = true) {
     const requirementService = {
@@ -46,9 +48,10 @@ describe('Requirement review entry points', () => {
       id: 1, version: 0, requirementId: 'REQ-1', shallText: 'The system shall export reports.',
       status, ideaId: null, ideaName: null, jamaItemId: null, createdBy: 'author',
       createdAt: '2026-11-16T12:00:00Z', updatedAt: '2026-11-16T12:00:00Z',
-      reviews: [], allReviewsPassed, isApproved: status === 'APPROVED',
+      reviews: [], allReviewsPassed, isApproved: lockedStatuses.includes(status),
       allowedReviewDepartments: departments, canApproveOrReopen,
       isPublished: status === 'PUBLISHED',
+      isUploadedToJama: status === 'UPLOADED_TO_JAMA',
     } satisfies RequirementDto);
     fixture.detectChanges();
     return { fixture, requirementService };
@@ -63,7 +66,7 @@ describe('Requirement review entry points', () => {
     expect(fixture.componentInstance.reviewDialogDept()).toBe('QUALITY');
   });
 
-  it.each<RequirementStatus>(['APPROVED', 'PUBLISHED'])('does not offer new reviews while %s', status => {
+  it.each(lockedStatuses)('does not offer new reviews while %s', status => {
     const { fixture } = render(status);
     expect(fixture.nativeElement.querySelectorAll('p-button[data-testid^="req-review-"]').length).toBe(0);
   });
@@ -96,7 +99,7 @@ describe('Requirement review entry points', () => {
     expect(fixture.nativeElement.querySelector('[data-testid="req-reopen"]')).not.toBeNull();
   });
 
-  it.each<RequirementStatus>(['APPROVED', 'PUBLISHED'])('locks both detail controls and explains why when %s', async status => {
+  it.each(lockedStatuses)('locks both detail controls and explains why when %s', async status => {
     const { fixture } = render(status);
     await fixture.whenStable();
     fixture.detectChanges();
@@ -105,10 +108,10 @@ describe('Requirement review entry points', () => {
     expect((fixture.nativeElement.querySelector('[data-testid="req-shall-text"]') as HTMLTextAreaElement).disabled).toBe(true);
     expect(fixture.nativeElement.querySelector('[data-testid="req-save"]')).toBeNull();
     expect(fixture.nativeElement.querySelector('[data-testid="req-details-locked"]')?.textContent)
-      .toContain('approved or published');
+      .toContain(getStatusLabel(status));
   });
 
-  it.each<RequirementStatus>(['APPROVED', 'PUBLISHED'])('does not submit locked details through public save or wizard handlers when %s', async status => {
+  it.each(lockedStatuses)('does not submit locked details through public save or wizard handlers when %s', async status => {
     const { fixture, requirementService } = render(status);
     const component = fixture.componentInstance;
     component.detailsForm.setValue({ requirementId: 'REQ-locked', shallText: 'Changed while stale.' });
@@ -124,14 +127,14 @@ describe('Requirement review entry points', () => {
     expect(request.fail).toHaveBeenCalled();
   });
 
-  it('locks immediately on approved or published transitions without clearing dirty input', async () => {
+  it('locks immediately on read-only transitions without clearing dirty input', async () => {
     const { fixture } = render('DRAFT');
     const component = fixture.componentInstance;
     component.detailsForm.setValue({ requirementId: 'REQ-dirty', shallText: 'Unsaved draft text.' });
     component.detailsForm.markAsDirty();
     const draft = component.requirement()!;
 
-    for (const status of ['APPROVED', 'PUBLISHED'] as RequirementStatus[]) {
+    for (const status of lockedStatuses) {
       component.requirement.set({ ...draft, status });
       await fixture.whenStable();
       fixture.detectChanges();
