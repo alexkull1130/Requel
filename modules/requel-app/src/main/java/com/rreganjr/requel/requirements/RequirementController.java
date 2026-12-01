@@ -79,7 +79,11 @@ public class RequirementController {
         this.ideaAi = ideaAi;
     }
     public record Create(Long ideaId, String shallText, String requirementId) { }
-    public record Edit(String shallText, Long version, String requirementId) { }
+    /** An edit of a requirement; a changed shall statement is recorded in its history with the optional rationale. */
+    /** A details edit; {@code rationale} explains a changed shall statement and is optional. */
+    public record Edit(String shallText, Long version, String requirementId, String rationale) {
+        public Edit(String shallText, Long version, String requirementId) { this(shallText, version, requirementId, null); }
+    }
     public record Version(Long version) { }
     public record ReviewRequest(Department department, Result result, String comments, Long version) { }
     public record Submit(String sourceText) { }
@@ -92,6 +96,10 @@ public class RequirementController {
     public record RevisionPreviewRequest(String feedback, Long expectedIdeaVersion, Long expectedRequirementVersion) { }
     /** Generated wording and the versions it was based on; accepting it is still a local UI action. */
     public record RevisionPreview(String revisedShall, long ideaVersion, long requirementVersion) { }
+    /** What a reviewer wants changed, and the requirement version they are looking at. */
+    public record RefineRequest(String feedback, Long expectedVersion) { }
+    /** Suggested wording and the version it was based on; nothing is saved until the reviewer saves it. */
+    public record RefineSuggestion(String revisedShall, long requirementVersion) { }
     private record Caller(Project project, User user) { }
 
     private Caller caller(String name, String permission, Class<?> type) {
@@ -153,6 +161,9 @@ public class RequirementController {
         v.put("allReviewsPassed", r.allReviewsPassed());
         v.put("allowedReviewDepartments", allowedReviewDepartments(c.user));
         v.put("canApproveOrReopen", manager(c));
+        v.put("canRefine", ideaAi != null && r.isEditable()
+            && RequirementAiPreviewService.isReviewer(c.user.getWorkflowRole())
+            && StakeholderAuthorizationChecker.isSatisfied(c.project, c.user, Project.class, "Edit"));
         v.put("isApproved", r.getStatus() == Status.APPROVED || r.getStatus() == Status.PUBLISHED || r.getStatus() == Status.UPLOADED_TO_JAMA);
         v.put("isPublished", r.getStatus() == Status.PUBLISHED);
         v.put("isUploadedToJama", r.getStatus() == Status.UPLOADED_TO_JAMA);
@@ -164,6 +175,13 @@ public class RequirementController {
             item.put("reviewer", review.getReviewer()); item.put("reviewerRole", review.getReviewerRole());
             item.put("comments", review.getComments()); item.put("reviewedAt", review.getReviewedAt());
             item.put("createdAt", review.getReviewedAt()); item.put("updatedAt", review.getReviewedAt());
+            return item;
+        }).toList());
+        v.put("revisions", r.getShallTextRevisions().stream().map(rev -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("revisionNumber", rev.getRevisionNumber()); item.put("shallText", rev.getShallText());
+            item.put("revisedBy", rev.getRevisedBy()); item.put("revisedByRole", rev.getRevisedByRole());
+            item.put("rationale", rev.getRationale()); item.put("revisedAt", rev.getRevisedAt());
             return item;
         }).toList());
         return v;
@@ -229,7 +247,10 @@ public class RequirementController {
     @PutMapping("/{id}")
     public Map<String, Object> edit(@RequestParam String projectName, @PathVariable long id, @RequestBody Edit body) {
         Caller c = caller(projectName, "Edit", Project.class);
-        RequirementImpl r = requirement(c, id); version(r, body.version); r.revise(body.shallText); r.setRequirementCode(body.requirementId);
+        RequirementImpl r = requirement(c, id); version(r, body.version);
+        WorkflowRole role = c.user.getWorkflowRole();
+        r.saveShallTextVersion(body.shallText, c.user.getUsername(), role == null ? null : role.getDisplayName(), body.rationale);
+        r.setRequirementCode(body.requirementId);
         em.flush(); audit(c, "EditRequirement", id); return view(c, r);
     }
     @PostMapping("/{id}/reviews")
@@ -436,6 +457,39 @@ public class RequirementController {
         aiPreviews.snapshot(projectName, ideaId, requirementId, body.feedback(),
             body.expectedIdeaVersion(), body.expectedRequirementVersion());
         return new RevisionPreview(revised, snapshot.ideaVersion(), snapshot.requirementVersion());
+    }
+
+    /**
+     * Suggest new wording for one requirement from a reviewer's feedback, without saving anything.
+     * Like the breakdown preview, validation runs in its own short read-only transaction that ends
+     * before the slow provider call, and is repeated afterwards so a stale suggestion is refused.
+     */
+    @PostMapping("/{id}/ai-refine")
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public RefineSuggestion refine(@RequestParam String projectName, @PathVariable long id,
+            @RequestBody RefineRequest body) {
+        if (body == null) throw new IllegalArgumentException("Refinement feedback and the requirement version are required.");
+        var snapshot = aiPreviews.refineSnapshot(projectName, id, body.feedback(), body.expectedVersion());
+        if (ideaAi == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+            "AI refinement is not enabled. Nothing was changed; you can still edit the wording yourself.");
+        UserRef user = new UserRef(snapshot.userId(), snapshot.username());
+        Map<String, Object> attributes = new LinkedHashMap<>();
+        attributes.put("requirementId", snapshot.requirementId());
+        if (snapshot.ideaId() != null) attributes.put("ideaId", snapshot.ideaId());
+        AssistantContext context = new AssistantContext(UUID.randomUUID(), user, user,
+            EntityRef.of("Project", snapshot.projectId()), IdeaToRequirements.TASK_TYPE,
+            Locale.ROOT, Clock.systemUTC(), Map.copyOf(attributes));
+        String revised;
+        try {
+            revised = ideaAi.previewRevision(context, snapshot.ideaText(), snapshot.shallText(), snapshot.feedback());
+        } catch (AssistantException e) {
+            log.warn("AI refinement failed for requirement {}", id, e);
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                "AI refinement could not be generated. Nothing was changed. Try again or edit the wording yourself.");
+        }
+        // Refuse a suggestion if permissions, state or the version changed during generation.
+        aiPreviews.refineSnapshot(projectName, id, body.feedback(), body.expectedVersion());
+        return new RefineSuggestion(revised, snapshot.requirementVersion());
     }
 
     /** Apply the PM's decisions and complete the idea in the same transaction as the audit. */

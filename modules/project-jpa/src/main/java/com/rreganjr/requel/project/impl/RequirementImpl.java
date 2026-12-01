@@ -124,10 +124,18 @@ public class RequirementImpl implements Requirement {
     public BreakdownAction getBreakdownAction() { return breakdownAction; }
     public String getBreakdownFeedback() { return breakdownFeedback; }
 
+    /**
+     * Record a department's verdict, replacing that department's earlier one. A FAILED verdict
+     * rejects the requirement and must say why, so the wording can be fixed.
+     *
+     * @param comments the reviewer's comments; required for FAILED
+     */
     public void review(Department department, Result result, String comments, String username, String role) {
         if (status != Status.DRAFT && status != Status.IN_REVIEW && status != Status.REJECTED)
             throw new IllegalStateException("Reopen this requirement before reviewing it.");
         if (result == null || result == Result.NOT_REVIEWED) throw new IllegalArgumentException("Choose PASSED or FAILED.");
+        if (result == Result.FAILED && (comments == null || comments.isBlank()))
+            throw new IllegalArgumentException("Give a reason for failing this review.");
         reviews.put(Objects.requireNonNull(department), new Review(result, comments, username, role));
         status = reviews.values().stream().anyMatch(r -> r.result == Result.FAILED) ? Status.REJECTED : Status.IN_REVIEW;
         touch();
@@ -182,6 +190,11 @@ public class RequirementImpl implements Requirement {
                 log.info("Requirement {} code changed", id);
             }
         }
+    }
+
+    /** @return false while approved, published or uploaded; such a requirement must be reopened first. */
+    public boolean isEditable() {
+        return status != Status.APPROVED && status != Status.PUBLISHED && status != Status.UPLOADED_TO_JAMA;
     }
 
     private void requireEditable() {

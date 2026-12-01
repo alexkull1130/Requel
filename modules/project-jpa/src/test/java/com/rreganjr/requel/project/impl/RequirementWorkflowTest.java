@@ -12,6 +12,17 @@ class RequirementWorkflowTest {
     private void passAll(RequirementImpl r) {
         for (Department d : Department.values()) r.review(d, Result.PASSED, "Reviewed", "reviewer", d.name());
     }
+    @Test void aFailedReviewMustGiveAReason() {
+        var r = draft();
+        assertThrows(IllegalArgumentException.class,
+            () -> r.review(Department.TESTABILITY, Result.FAILED, null, "tester", "TestEngineer"));
+        assertThrows(IllegalArgumentException.class,
+            () -> r.review(Department.TESTABILITY, Result.FAILED, "  ", "tester", "TestEngineer"));
+        assertTrue(r.getReviews().isEmpty());
+        assertEquals(Status.DRAFT, r.getStatus());
+        r.review(Department.QUALITY, Result.PASSED, null, "analyst", "Analyst");
+        assertEquals(Status.IN_REVIEW, r.getStatus());
+    }
     @Test void approvalRequiresEveryDepartmentToPass() {
         var r = draft();
         r.review(Department.QUALITY, Result.PASSED, "", "analyst", "Analyst");

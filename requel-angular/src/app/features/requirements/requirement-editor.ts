@@ -349,6 +349,53 @@ const STALE_VERSION_MESSAGE =
           <textarea appFieldControl pTextarea [formControl]="detailsForm.controls.shallText" rows="6" [autoResize]="true"
                     placeholder="The system shall..." data-testid="req-shall-text"></textarea>
         </app-field>
+
+        @if (showRefine()) {
+          <section class="refine-panel" aria-labelledby="req-refine-title" data-testid="req-refine">
+            <h3 id="req-refine-title" class="refine-title">Refine with AI</h3>
+            <p class="text-muted">Say what should change. The suggestion appears beside the saved wording;
+              nothing changes until you use it and save.</p>
+            <textarea pTextarea [formControl]="refineFeedback" rows="2" [autoResize]="true"
+                      aria-label="What should change in the shall statement"
+                      placeholder="e.g., Add a measurable response time" data-testid="req-refine-feedback"></textarea>
+            <div class="refine-actions">
+              <p-button label="Suggest wording" icon="pi pi-sparkles" size="small" data-testid="req-refine-request"
+                        [disabled]="!canRequestRefinement()" [loading]="refining()" (onClick)="requestRefinement()" />
+            </div>
+            @if (refining()) {
+              <p role="status" aria-live="polite">Generating a suggestion. Your edits are preserved.</p>
+            }
+            @if (refineError()) {
+              <p class="refine-error" role="alert" data-testid="req-refine-error">{{ refineError() }}</p>
+            }
+            @if (refineSuggestion(); as suggestion) {
+              <div class="refine-compare" data-testid="req-refine-suggestion">
+                <div class="refine-pane">
+                  <strong>Saved wording</strong>
+                  <p>{{ suggestion.basedOn }}</p>
+                </div>
+                <div class="refine-pane suggested" aria-live="polite">
+                  <strong>Suggested wording (not saved)</strong>
+                  <p data-testid="req-refine-suggested-text">{{ suggestion.text }}</p>
+                </div>
+              </div>
+              <div class="refine-actions">
+                <p-button label="Use this wording" icon="pi pi-check" size="small" data-testid="req-refine-use"
+                          [disabled]="saving()" (onClick)="useRefinement()" />
+                <p-button label="Discard" size="small" severity="secondary" [outlined]="true"
+                          data-testid="req-refine-discard" (onClick)="discardRefinement()" />
+              </div>
+            }
+          </section>
+        }
+
+        @if (!isNew() && isShallTextEditable(requirement()?.status)) {
+          <app-field label="Reason for change" helper="Optional. Saved with this wording in the shall statement history."
+                     [control]="detailsForm.controls.rationale" [divider]="false">
+            <input appFieldControl pInputText [formControl]="detailsForm.controls.rationale"
+                   placeholder="e.g., Added a response time" data-testid="req-rationale" />
+          </app-field>
+        }
       </ng-template>
 
       <ng-template #sourceSection>
@@ -406,6 +453,15 @@ const STALE_VERSION_MESSAGE =
     .checkbox-item { display: flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0; }
     .dialog-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.5rem; }
     .text-muted { color: var(--p-text-muted-color); }
+    .refine-panel { margin: 1rem 0; padding: 1rem; border: 1px solid var(--p-content-border-color); border-radius: var(--rq-radius-md); }
+    .refine-title { margin: 0 0 0.25rem; font-size: 1rem; }
+    .refine-panel textarea { width: 100%; }
+    .refine-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.5rem; }
+    .refine-error { color: var(--p-red-600); margin: 0.5rem 0; }
+    .refine-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 0.75rem; margin-top: 0.75rem; }
+    .refine-pane { padding: 0.75rem; border-radius: var(--rq-radius-sm); background: var(--p-content-hover-background); }
+    .refine-pane.suggested { border-left: 3px solid var(--p-primary-color); }
+    .refine-pane p { margin: 0.5rem 0 0; white-space: pre-wrap; }
   `]
 })
 export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheckable {
@@ -458,6 +514,8 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
   readonly detailsForm = new FormGroup({
     requirementId: new FormControl('', { nonNullable: true }),
     shallText: new FormControl('', { validators: [Validators.required], nonNullable: true }),
+    /** Why the shall statement changed; recorded with the new revision and cleared after each save. */
+    rationale: new FormControl('', { nonNullable: true }),
   });
 
   readonly shallTextErrors = { required: 'A shall statement is required.' };
@@ -476,6 +534,18 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
   readonly isShallTextEditable = isShallTextEditable;
   /** Shall statement history for display, newest first; empty when the response carried none. */
   readonly revisions = computed(() => revisionsNewestFirst(this.requirement()));
+
+  // ---- AI refinement (UC-04): a suggestion only; the reviewer still saves it ----
+  readonly refineFeedback = new FormControl('', { nonNullable: true });
+  readonly refining = signal(false);
+  readonly refineError = signal<string | null>(null);
+  /** The suggestion, the wording and version it was based on, and the feedback that asked for it. */
+  readonly refineSuggestion = signal<{ text: string; basedOn: string; version: number; feedback: string } | null>(null);
+  private refineRequestId = 0;
+  readonly showRefine = computed(() => {
+    const req = this.requirement();
+    return !this.isNew() && !!req?.canRefine && isShallTextEditable(req.status) && this.canEdit();
+  });
 
   readonly comparisonColumns: any[] = [
     { field: 'existingRequirementRef.name', header: 'Existing Requirement', sortable: true },
@@ -646,10 +716,11 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
     this.saving.set(true);
     this.showError(null);
     try {
-      const { requirementId, shallText } = this.detailsForm.getRawValue();
+      const { requirementId, shallText, rationale } = this.detailsForm.getRawValue();
       const entity = this.requirementId == null
         ? await this.requirementService.createRequirement(this.projectName, null, shallText, requirementId)
-        : await this.requirementService.updateRequirement(this.projectName, this.requirementId, shallText, this.version!, requirementId);
+        : await this.requirementService.updateRequirement(this.projectName, this.requirementId, shallText, this.version!,
+            requirementId, rationale.trim() || undefined);
       const result: CommandResult<RequirementDto> = { success: true, entityType: 'Requirement', entity, error: null, violations: null };
 
       const wasCreate = this.requirementId == null;
@@ -663,7 +734,9 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
         // A changed shall statement clears the reviews and returns the requirement to DRAFT.
         if (!wasCreate) this.requirement.set(saved);
       }
+      this.detailsForm.controls.rationale.reset();
       this.detailsForm.markAsPristine();
+      if (!wasCreate) this.resetRefinement();
       this.messageService.add({ severity: 'success', summary: 'Saved', detail: 'Requirement saved.' });
 
       if (wasCreate && this.requirementId != null) {
@@ -692,6 +765,70 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
     const count = current.reviews.length;
     return confirm(`Saving a new shall statement clears ${count === 1 ? 'the department review' : `all ${count} department reviews`}`
       + ' and returns this requirement to Draft. Continue?');
+  }
+
+  canRequestRefinement(): boolean {
+    return this.showRefine() && !this.refining() && !this.saving() && !!this.refineFeedback.value.trim();
+  }
+
+  async requestRefinement(): Promise<void> {
+    const req = this.requirement();
+    if (!req || this.requirementId == null || this.version == null || !this.canRequestRefinement()) return;
+    const id = ++this.refineRequestId;
+    const version = this.version;
+    const feedback = this.refineFeedback.value.trim();
+    this.refining.set(true);
+    this.refineError.set(null);
+    this.refineSuggestion.set(null);
+    try {
+      const result = await this.requirementService.refineRequirement(this.projectName, this.requirementId, feedback, version);
+      if (id !== this.refineRequestId) return; // a newer request or a save superseded this one
+      if (result.requirementVersion !== version || this.version !== version) {
+        this.refineError.set('This requirement changed while the suggestion was generated. Reload and try again.');
+        return;
+      }
+      this.refineSuggestion.set({ text: result.revisedShall, basedOn: req.shallText, version, feedback });
+      this.announcer.announce('AI suggestion ready.');
+    } catch (e: unknown) {
+      if (id !== this.refineRequestId) return;
+      const response = e as { error?: { message?: string }; message?: string };
+      this.refineError.set(response.error?.message ?? 'AI refinement could not be generated. Try again or edit the wording yourself.');
+    } finally {
+      if (id === this.refineRequestId) this.refining.set(false);
+    }
+  }
+
+  /** Copy the suggestion into the form; saving it is still the reviewer's decision. */
+  useRefinement(): void {
+    const suggestion = this.refineSuggestion();
+    if (!suggestion || !this.showRefine()) return;
+    if (suggestion.version !== this.version) {
+      this.refineSuggestion.set(null);
+      this.refineError.set('This requirement changed since the suggestion was made. Ask again.');
+      return;
+    }
+    const shallText = this.detailsForm.controls.shallText;
+    shallText.setValue(suggestion.text);
+    shallText.markAsDirty();
+    const rationale = this.detailsForm.controls.rationale;
+    if (!rationale.value.trim()) {
+      rationale.setValue(`AI-assisted: ${suggestion.feedback}`);
+      rationale.markAsDirty();
+    }
+    this.refineSuggestion.set(null);
+    this.announcer.announce('Suggested wording copied into the shall statement. Save to keep it.');
+  }
+
+  discardRefinement(): void {
+    this.refineSuggestion.set(null);
+  }
+
+  private resetRefinement(): void {
+    this.refineRequestId++;
+    this.refining.set(false);
+    this.refineError.set(null);
+    this.refineSuggestion.set(null);
+    this.refineFeedback.reset();
   }
 
   async onSave(): Promise<void> {

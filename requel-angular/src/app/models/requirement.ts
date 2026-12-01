@@ -81,6 +81,8 @@ export interface RequirementDto {
   allReviewsPassed: boolean;
   allowedReviewDepartments: ReviewDepartment[];
   canApproveOrReopen: boolean;
+  /** Server-derived: a reviewer with edit access may ask the AI to refine this wording now. */
+  canRefine?: boolean;
   /** Server-derived: the current user holds a reviewer role and the status allows editing. */
   canEditShallText?: boolean;
   /** Shall statement history, oldest first. */
@@ -94,6 +96,12 @@ export interface RequirementDto {
 }
 
 export type BreakdownAction = 'KEEP' | 'REJECT' | 'REVISE';
+
+/** AI-suggested wording for one requirement; nothing is saved until the reviewer saves it. */
+export interface AiRefineSuggestion {
+  revisedShall: string;
+  requirementVersion: number;
+}
 
 export interface AiRevisionPreview {
   revisedShall: string;

@@ -22,7 +22,7 @@ import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../environments/environment';
-import { AiRevisionPreview, BreakdownDecision, RequirementDto, IdeaDto, OverlapComparisonDto, RequirementStatus } from '../models/requirement';
+import { AiRefineSuggestion, AiRevisionPreview, BreakdownDecision, RequirementDto, IdeaDto, OverlapComparisonDto, RequirementStatus } from '../models/requirement';
 
 @Injectable({ providedIn: 'root' })
 export class RequirementService {
@@ -50,9 +50,12 @@ export class RequirementService {
   }
 
   /** Update requirement text (resets reviews per BR-07/08). */
-  async updateRequirement(projectName: string, requirementId: number, shallText: string, version: number, reference?: string): Promise<RequirementDto> {
+  /** Update a requirement; a changed shall statement is added to its history with the optional rationale. */
+  async updateRequirement(projectName: string, requirementId: number, shallText: string, version: number,
+                          reference?: string, rationale?: string): Promise<RequirementDto> {
     const params = new HttpParams().set('projectName', projectName);
-    return firstValueFrom(this.http.put<RequirementDto>(`${this.base}/${requirementId}`, { shallText, version, requirementId: reference }, { params }));
+    return firstValueFrom(this.http.put<RequirementDto>(`${this.base}/${requirementId}`,
+      { shallText, version, requirementId: reference, rationale }, { params }));
   }
 
   /** Submit a review for a department (UC-06/07/08). */
@@ -74,6 +77,14 @@ export class RequirementService {
   async reopenForReview(projectName: string, requirementId: number, version: number): Promise<RequirementDto> {
     const params = new HttpParams().set('projectName', projectName);
     return firstValueFrom(this.http.post<RequirementDto>(`${this.base}/${requirementId}/reopen`, { version }, { params }));
+  }
+
+  /** Ask the AI to suggest new wording from a reviewer's feedback; nothing is saved (UC-04). */
+  async refineRequirement(projectName: string, requirementId: number, feedback: string,
+                          expectedVersion: number): Promise<AiRefineSuggestion> {
+    const params = new HttpParams().set('projectName', projectName);
+    return firstValueFrom(this.http.post<AiRefineSuggestion>(`${this.base}/${requirementId}/ai-refine`,
+      { feedback, expectedVersion }, { params }));
   }
 
   /** Upload to Jama Connect (faux - moves to UPLOADED_TO_JAMA status). */

@@ -56,6 +56,7 @@ class RequirementControllerTest {
         ReflectionTestUtils.setField(c, "em", em);
         when(projects.findProjectByName("alpha")).thenReturn(project);
         when(users.resolve()).thenReturn(user);
+        when(user.getUsername()).thenReturn("pm"); // edits record who saved them
         when(project.getId()).thenReturn(1L);
         when(project.getUserStakeholder(user)).thenReturn(member ? stakeholder : null);
         when(editPermission.getPermissionKey()).thenReturn(Project.class.getName() + "[Edit]");
@@ -173,6 +174,82 @@ class RequirementControllerTest {
         c.reopen("alpha", 7, version);
         assertEquals(Status.DRAFT, requirement.getStatus());
         assertTrue(requirement.getReviews().isEmpty());
+    }
+
+    @Test void viewIncludesTheShallStatementHistory() {
+        var c = controller(true);
+        requirementInProject();
+
+        @SuppressWarnings("unchecked")
+        var revisions = (List<java.util.Map<String, Object>>) c.get("alpha", 7).get("revisions");
+        assertEquals(1, revisions.size());
+        assertEquals(1, revisions.get(0).get("revisionNumber"));
+        assertEquals("The system shall export.", revisions.get(0).get("shallText"));
+        assertEquals("author", revisions.get(0).get("revisedBy"));
+    }
+
+    @Test void editRecordsWhoChangedTheShallStatementAndWhy() {
+        var c = controller(true);
+        when(user.getWorkflowRole()).thenReturn(WorkflowRole.ANALYST);
+        when(user.getUsername()).thenReturn("quinn");
+        var requirement = requirementInProject();
+        requirement.review(Department.QUALITY, Result.PASSED, null, "quinn", "Analyst");
+
+        var view = c.edit("alpha", 7, new RequirementController.Edit(
+                "The system shall export as PDF.", 0L, "REQ-7", " PDF was missing "));
+
+        assertEquals(Status.DRAFT, requirement.getStatus());
+        assertTrue(requirement.getReviews().isEmpty());
+        @SuppressWarnings("unchecked")
+        var revisions = (List<java.util.Map<String, Object>>) view.get("revisions");
+        assertEquals(2, revisions.size());
+        var latest = revisions.get(1);
+        assertEquals(2, latest.get("revisionNumber"));
+        assertEquals("The system shall export as PDF.", latest.get("shallText"));
+        assertEquals("quinn", latest.get("revisedBy"));
+        assertEquals("Analyst", latest.get("revisedByRole"));
+        assertEquals("PDF was missing", latest.get("rationale"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {"NONE", "''", "'   '"}, nullValues = "NONE")
+    void aFailedReviewIsRefusedWithoutAReason(String comments) {
+        var c = controller(true);
+        var requirement = requirementInProject();
+        when(user.getWorkflowRole()).thenReturn(WorkflowRole.TEST_ENGINEER);
+        when(user.getUsername()).thenReturn("tess");
+        var request = new RequirementController.ReviewRequest(Department.TESTABILITY, Result.FAILED, comments, 0L);
+
+        var error = assertThrows(IllegalArgumentException.class, () -> c.review("alpha", 7, request));
+        assertEquals("Give a reason for failing this review.", error.getMessage());
+        assertTrue(requirement.getReviews().isEmpty());
+        assertEquals(Status.DRAFT, requirement.getStatus());
+    }
+
+    @Test void aFailedReviewWithAReasonRejectsTheRequirement() {
+        var c = controller(true);
+        var requirement = requirementInProject();
+        when(user.getWorkflowRole()).thenReturn(WorkflowRole.TEST_ENGINEER);
+        when(user.getUsername()).thenReturn("tess");
+
+        c.review("alpha", 7, new RequirementController.ReviewRequest(
+                Department.TESTABILITY, Result.FAILED, "Not measurable", 0L));
+        assertEquals(Status.REJECTED, requirement.getStatus());
+        assertEquals("Not measurable", requirement.getReviews().get(Department.TESTABILITY).getComments());
+    }
+
+    @Test void editOfAnApprovedRequirementIsRefusedUntilReopened() {
+        var c = controller(true);
+        when(user.getUsername()).thenReturn("quinn");
+        var requirement = requirementInProject();
+        for (Department department : Department.values()) {
+            requirement.review(department, Result.PASSED, null, "reviewer", "Reviewer");
+        }
+        requirement.approve();
+
+        var edit = new RequirementController.Edit("The system shall export as PDF.", 0L, null, null);
+        assertThrows(IllegalStateException.class, () -> c.edit("alpha", 7, edit));
+        assertEquals(1, requirement.getShallTextRevisions().size());
     }
 
     @Test void ideaSubmissionWithoutAIGenerationWorks() {
