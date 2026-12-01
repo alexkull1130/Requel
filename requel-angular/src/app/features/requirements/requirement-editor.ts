@@ -26,7 +26,7 @@ import { PageHeaderComponent } from '../../shared/page-header';
 import { AppCardComponent } from '../../shared/app-card';
 import { ActivatedRoute, Router } from '@angular/router';
 import { DirtyCheckable } from '../../core/dirty-check.guard';
-import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
+import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
 import { ButtonModule } from 'primeng/button';
 import { InputText } from 'primeng/inputtext';
 import { TextareaModule } from 'primeng/textarea';
@@ -53,14 +53,11 @@ import { AppFieldComponent, AppFieldControlDirective } from '../../shared/app-fi
 import { LoadingStateComponent } from '../../shared/loading-state';
 import { ErrorStateComponent } from '../../shared/error-state';
 import { AppFormWizardComponent, AppWizardStepComponent, WizardCommitRequest } from '../../shared/app-form-wizard';
-import { ARTIFACT_NAME_MAX_LENGTH } from '../../shared/validation-limits';
+import { notBlank } from '../../shared/form-errors';
 import { SelectModule } from 'primeng/select';
 import { DialogModule } from 'primeng/dialog';
 import { AppDataTableComponent } from '../../shared/app-data-table';
 import { FormsModule } from '@angular/forms';
-
-const STALE_VERSION_MESSAGE =
-  'This requirement was changed elsewhere. Your copy has been refreshed — review the values and continue.';
 
 @Component({
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -513,12 +510,12 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
 
   readonly detailsForm = new FormGroup({
     requirementId: new FormControl('', { nonNullable: true }),
-    shallText: new FormControl('', { validators: [Validators.required], nonNullable: true }),
+    shallText: new FormControl('', { validators: notBlank(), nonNullable: true }),
     /** Why the shall statement changed; recorded with the new revision and cleared after each save. */
     rationale: new FormControl('', { nonNullable: true }),
   });
 
-  readonly shallTextErrors = { required: 'A shall statement is required.' };
+  readonly shallTextErrors = { required: 'Enter a shall statement before saving.' };
 
   wizardStep = 'details';
 
@@ -633,7 +630,8 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
     void this.loadRequirement();
   }
 
-  private async loadRequirement(skeleton = true): Promise<void> {
+  private async loadRequirement(skeleton = true): Promise<boolean> {
+    let loaded = false;
     if (skeleton) {
       this.loading.set(true);
       this.loadError.set(null);
@@ -648,6 +646,7 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
         this.requirementName.set(req.requirementId);
         this.detailsForm.reset({ requirementId: req.requirementId, shallText: req.shallText });
       }
+      loaded = true;
     } catch {
       if (skeleton) this.loadError.set('Failed to load requirement.');
       else this.showError('Failed to load requirement.');
@@ -673,6 +672,7 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
         }
       });
     }
+    return loaded;
   }
 
   canSave(): boolean {
@@ -692,10 +692,6 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
     const result = await this.saveDetails();
     if (result.success) {
       request.complete();
-      return;
-    }
-    if (await this.recoverFromStaleVersion(result)) {
-      request.fail(STALE_VERSION_MESSAGE);
       return;
     }
     request.fail(result.error ?? 'Save failed.');
@@ -745,16 +741,17 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
       return result;
     } catch (error: unknown) {
       const response = error as { status?: number; error?: { message?: string } };
-      return { success: false, entityType: 'Requirement', entity: null, error: response.error?.message ?? 'Could not save requirement.', violations: null, status: response.status };
+      let message = response.error?.message ?? 'Could not save the requirement. Try again.';
+      if (response.status === 0) {
+        message = 'Could not confirm the save. Check your connection and try again.';
+      } else if (response.status === 409 && this.requirementId != null) {
+        // Refresh the status and history, preserving dirty fields and the server's reason for the conflict.
+        if (!await this.loadRequirement(false)) message += ' Reload the page to get the latest version.';
+      }
+      return { success: false, entityType: 'Requirement', entity: null, error: message, violations: null, status: response.status };
     } finally {
       this.saving.set(false);
     }
-  }
-
-  private async recoverFromStaleVersion(result: CommandResult<unknown>): Promise<boolean> {
-    if (result.status !== 409 || this.requirementId == null) return false;
-    await this.loadRequirement(false);
-    return true;
   }
 
   /** Saving a changed shall statement clears every department review, so confirm first when there are any. */
@@ -838,7 +835,6 @@ export class RequirementEditorComponent implements OnInit, OnDestroy, DirtyCheck
     if (!this.confirmClearingReviews()) return;
     const result = await this.saveDetails();
     if (result.success) return;
-    if (await this.recoverFromStaleVersion(result)) { this.showError(STALE_VERSION_MESSAGE); return; }
     this.showError(result.error ?? 'Save failed.');
     this.retryable.set(isNetworkError(result));
   }

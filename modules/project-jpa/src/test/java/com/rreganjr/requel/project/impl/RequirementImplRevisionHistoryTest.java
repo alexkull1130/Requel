@@ -87,4 +87,32 @@ class RequirementImplRevisionHistoryTest {
 
         assertThrows(UnsupportedOperationException.class, () -> requirement.getShallTextRevisions().clear());
     }
+
+    @Test void breakdownReviseRecordsPmAuditAsRevision() {
+        RequirementImpl requirement = newRequirement();
+
+        requirement.reviewBreakdown(RequirementImpl.BreakdownAction.REVISE,
+            "The system shall authenticate users.", "unclear wording", "pm", "ProductManager");
+
+        List<? extends RequirementRevision> revisions = requirement.getShallTextRevisions();
+        assertEquals(2, revisions.size());
+        RequirementRevision latest = revisions.get(1);
+        assertEquals(2, latest.getRevisionNumber());
+        assertEquals("The system shall authenticate users.", latest.getShallText());
+        assertEquals("pm", latest.getRevisedBy());
+        assertEquals("ProductManager", latest.getRevisedByRole());
+        assertEquals("unclear wording", latest.getRationale());
+        assertEquals("The system shall authenticate users.", requirement.getShallText());
+    }
+
+    @Test void breakdownReviseUnchangedTextRecordsNoRevision() {
+        RequirementImpl requirement = newRequirement();
+
+        requirement.reviewBreakdown(RequirementImpl.BreakdownAction.REVISE,
+            "The system shall log in users.", "minor tweak", "pm", "ProductManager");
+
+        assertEquals(1, requirement.getShallTextRevisions().size());
+        assertEquals(RequirementImpl.BreakdownAction.REVISE, requirement.getBreakdownAction());
+        assertEquals("minor tweak", requirement.getBreakdownFeedback());
+    }
 }

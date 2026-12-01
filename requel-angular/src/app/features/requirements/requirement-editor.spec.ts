@@ -21,6 +21,7 @@ describe('Requirement review entry points', () => {
     const requirementService = {
       createRequirement: vi.fn(),
       updateRequirement: vi.fn(),
+      getRequirement: vi.fn(),
     };
     TestBed.configureTestingModule({
       imports: [RequirementEditorComponent],
@@ -183,6 +184,51 @@ describe('Requirement review entry points', () => {
     await component.onSave();
     expect(requirementService.updateRequirement).not.toHaveBeenCalled();
     expect(requirementService.createRequirement).not.toHaveBeenCalled();
+  });
+
+  it('shows how to correct a whitespace-only statement before sending it', async () => {
+    const { fixture, requirementService } = render('DRAFT');
+    const component = fixture.componentInstance;
+    component.detailsForm.controls.shallText.setValue('   ');
+    await component.onSave();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Enter a shall statement before saving.');
+    expect(requirementService.updateRequirement).not.toHaveBeenCalled();
+    expect(requirementService.createRequirement).not.toHaveBeenCalled();
+  });
+
+  it('preserves the draft and shows the server’s read-only reason after a save conflict', async () => {
+    const { fixture, requirementService } = render('DRAFT');
+    const component = fixture.componentInstance;
+    component.requirementId = 1;
+    component.detailsForm.controls.shallText.setValue('My revised wording');
+    component.detailsForm.markAsDirty();
+    const message = 'Approved requirements are read-only. Reopen for review before editing.';
+    requirementService.updateRequirement.mockRejectedValue({ status: 409, error: { message } });
+    requirementService.getRequirement.mockResolvedValue({ ...component.requirement(), status: 'APPROVED', version: 2 });
+    await component.onSave();
+    expect(component.errorMessage()).toBe(message);
+    expect(component.detailsLocked()).toBe(true);
+    expect(component.detailsForm.controls.shallText.value).toBe('My revised wording');
+    expect(component.detailsForm.dirty).toBe(true);
+  });
+
+  it('offers a retry after a lost connection and clears the message on success', async () => {
+    const { fixture, requirementService } = render('DRAFT');
+    const component = fixture.componentInstance;
+    component.requirementId = 1;
+    component.detailsForm.controls.shallText.setValue('My revised wording');
+    component.detailsForm.markAsDirty();
+    requirementService.updateRequirement.mockRejectedValueOnce({ status: 0 }).mockResolvedValueOnce({
+      ...component.requirement(), version: 1, shallText: 'My revised wording',
+    });
+    await component.onSave();
+    expect(component.errorMessage()).toContain('Check your connection');
+    expect(component.retryable()).toBe(true);
+    await component.onSave();
+    expect(requirementService.updateRequirement.mock.calls[1]).toEqual(requirementService.updateRequirement.mock.calls[0]);
+    expect(component.errorMessage()).toBeNull();
+    expect(component.retryable()).toBe(false);
   });
 
   it('keeps regular draft create and save behavior', async () => {

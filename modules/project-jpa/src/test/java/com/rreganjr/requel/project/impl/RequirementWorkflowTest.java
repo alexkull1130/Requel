@@ -117,13 +117,13 @@ class RequirementWorkflowTest {
         var r = draft();
 
         assertThrows(IllegalArgumentException.class,
-            () -> r.reviewBreakdown(RequirementImpl.BreakdownAction.REVISE, " ", "Needs detail"));
+            () -> r.reviewBreakdown(RequirementImpl.BreakdownAction.REVISE, " ", "Needs detail", "pm", "ProductManager"));
         assertNull(r.getBreakdownAction());
         assertNull(r.getBreakdownFeedback());
         assertEquals("The system shall export reports.", r.getShallText());
 
         r.reviewBreakdown(RequirementImpl.BreakdownAction.REVISE,
-            " The system shall export reports as PDF. ", " Needs detail ");
+            " The system shall export reports as PDF. ", " Needs detail ", "pm", "ProductManager");
         assertEquals(RequirementImpl.BreakdownAction.REVISE, r.getBreakdownAction());
         assertEquals("Needs detail", r.getBreakdownFeedback());
         assertEquals("The system shall export reports as PDF.", r.getShallText());
