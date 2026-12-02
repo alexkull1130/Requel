@@ -69,25 +69,94 @@ Docker images: https://hub.docker.com/r/rreganjr/requel/
 
 ### Building from source
 
-Requires **Java 17**, **Maven 3.6.3+** and **Node 22+**. The first build downloads the NLP data
-jar from this repository's GitHub Releases, so it needs to reach github.com (see
-[NLP data](doc/guides/NLP_DATA.md)).
+#### Prerequisites
+
+- **JDK 17** (the enforcer requires 17 or newer).
+- **Maven 3.6.3+**.
+- **A Maven toolchains file** at `~/.m2/toolchains.xml` with a JDK 17 entry. The root pom runs
+  `maven-toolchains-plugin`, and without a matching entry every build fails in `validate`
+  ("Cannot find matching toolchain"). See [Maven toolchains](doc/guides/MAVEN_TOOLCHAINS.md).
+  A minimal one:
+
+  ```xml
+  <toolchains>
+    <toolchain>
+      <type>jdk</type>
+      <provides><version>17</version><vendor>any</vendor></provides>
+      <configuration><jdkHome>/path/to/jdk-17</jdkHome></configuration>
+    </toolchain>
+  </toolchains>
+  ```
+
+- **Network access to github.com** for the first build: it downloads the NLP data jar from this
+  repository's GitHub Releases and caches it in `~/.m2` (see [NLP data](doc/guides/NLP_DATA.md)).
+- **Node 22+ and npm** only to run the Angular dev server, lint or unit tests by hand. The Maven
+  build downloads its own Node (v22) into `modules/requel-app/target/` for the bundled UI.
+- **MySQL 8.4** to run the app. The tests use an in-memory H2 database and don't need it.
+- **Docker** only for the `docker-image` profile.
+
+#### Build
+
+Run from the repository root:
 
 ```bash
-# Full build (Java + Angular)
+# Full build (Java + Angular), skipping tests
 mvn -pl modules/requel-app -am package -DskipTests
 
-# Java only (fast iteration, skips Angular)
-mvn -pl modules/requel-app -am package -DskipAngularBuild=true -DskipTests=true
+# Java only (fast iteration, skips the Angular build and reuses any existing dist)
+mvn -pl modules/requel-app -am package -DskipAngularBuild=true -DskipTests
 
-# Build Docker image
+# Command-line client (requel-cli)
+mvn -pl modules/requel-cli -am package -DskipTests
+
+# Docker image, tagged rreganjr/requel:<version>
 mvn -pl modules/requel-app -am package -Pdocker-image -DskipTests
 ```
 
-To run a development build with the Angular dev server and the reset endpoints the e2e tests
-use, add `--spring.profiles.active=dev`
-([`application-dev.properties`](modules/requel-app/src/main/resources/application-dev.properties)).
-Never run a reachable server with `dev`: its reset endpoints are unauthenticated.
+The app is `modules/requel-app/target/requel-app-<version>.jar` and the CLI is
+`modules/requel-cli/target/requel-cli-<version>.jar`.
+
+#### Tests
+
+What CI runs:
+
+```bash
+# Java unit and integration tests, plus the Angular bundle (about 25–30 minutes)
+mvn -pl modules/requel-app,modules/requel-cli -am verify
+
+# Angular lint and unit tests (Vitest)
+cd requel-angular && npm ci && npm run lint && npm test -- --no-watch
+```
+
+Playwright end-to-end tests are in `requel-angular/e2e` (`npm run e2e`). They need a running
+server with the `dev` profile.
+
+#### Running a local build
+
+Start MySQL first. By default the app connects to `localhost:3306` as `root` / `password` and
+creates the `requel` database. Change that with `SPRING_DATASOURCE_URL`,
+`SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD`. Then:
+
+```bash
+java -Xmx2g -jar modules/requel-app/target/requel-app-<version>.jar --spring.profiles.active=dev
+```
+
+Open http://localhost:8080/ and log in as **admin** / **admin**. Without `dev`, set
+`REQUEL_JWT_SECRET` as shown above.
+
+To work on the UI with live reload, keep the server running and start the Angular dev server.
+It proxies `/api` to port 8080:
+
+```bash
+cd requel-angular && npm install && npm start   # http://localhost:4200/
+```
+
+The `dev` profile ([`application-dev.properties`](modules/requel-app/src/main/resources/application-dev.properties))
+allows CORS from the dev server, seeds local OAuth clients and turns on the reset endpoints the
+e2e tests use. Never run a reachable server with `dev`: those reset endpoints are
+unauthenticated. To turn on AI review locally, add a provider profile, such as
+`--spring.profiles.active=dev,ai-anthropic` with `REQUEL_AI_API_KEY` set. See
+[AI assistant setup](doc/guides/AI_ASSISTANT_SETUP.md).
 
 ---
 
