@@ -144,8 +144,9 @@ public class RequirementController {
     }
     private static ResponseStatusException missing() { return new ResponseStatusException(HttpStatus.NOT_FOUND, "Not found in this project."); }
     private static void version(RequirementImpl r, Long expected) {
-        if (expected == null) throw new IllegalArgumentException("A version is required.");
-        if (r.getVersion() != expected) throw new ResponseStatusException(HttpStatus.CONFLICT, "This requirement changed. Reload before saving.");
+        if (expected == null) throw new IllegalArgumentException("Reload " + r.getRequirementCode() + " to get its current version.");
+        if (r.getVersion() != expected) throw new ResponseStatusException(HttpStatus.CONFLICT,
+            r.getRequirementCode() + " has changed. Review the latest wording before trying again.");
     }
     private void audit(Caller c, String operation, Long id) {
         em.persist(new CommandAuditLog(c.user.getId(), Instant.now(), operation,
@@ -506,12 +507,9 @@ public class RequirementController {
         if (body == null || body.decisions() == null || body.decisions().isEmpty())
             throw new IllegalArgumentException("Review each proposal before submitting.");
         for (Decision decision : body.decisions()) {
-            if (decision == null || decision.requirementId() == null || decision.action() == null
+            if (decision == null || decision.requirementId() == null
                     || decisions.putIfAbsent(decision.requirementId(), decision) != null)
                 throw new IllegalArgumentException("Provide one decision per requirement.");
-            if (decision.action() == BreakdownAction.REVISE &&
-                    (decision.revisedText() == null || decision.revisedText().isBlank()))
-                throw new IllegalArgumentException("Enter a revised statement for each revision.");
         }
         var drafts = idea.getDerivedRequirementsInternal();
         if (drafts.size() != decisions.size()) throw new IllegalArgumentException("Review every proposal for this idea.");
@@ -519,12 +517,21 @@ public class RequirementController {
             Decision decision = decisions.get(draft.getId());
             if (decision == null || !draft.getProjectId().equals(c.project.getId()))
                 throw new IllegalArgumentException("The submitted proposals do not match this idea.");
-            if (draft.getStatus() != Status.DRAFT) throw new IllegalStateException("A proposal is no longer a draft.");
+            String code = draft.getRequirementCode();
+            if (decision.action() == null)
+                throw new IllegalArgumentException("Choose Keep, Reject, or Revise for " + code + ".");
+            if (decision.action() == BreakdownAction.REVISE &&
+                    (decision.revisedText() == null || decision.revisedText().isBlank()))
+                throw new IllegalArgumentException("Enter a revised shall statement for " + code + " before submitting.");
+            if (draft.getStatus() != Status.DRAFT)
+                throw new IllegalStateException(code + " is no longer a draft. Reload the idea to see its current status.");
             if (decision.version() != null) version(draft, decision.version());
         }
+        WorkflowRole role = c.user.getWorkflowRole();
         for (RequirementImpl draft : drafts) {
             Decision decision = decisions.get(draft.getId());
-            draft.reviewBreakdown(decision.action(), decision.revisedText(), decision.feedback());
+            draft.reviewBreakdown(decision.action(), decision.revisedText(), decision.feedback(),
+                c.user.getUsername(), role == null ? null : role.getDisplayName());
         }
         idea.setStatus(Idea.Status.COMPLETE);
         audit(c, "ReviewBreakdown", id);

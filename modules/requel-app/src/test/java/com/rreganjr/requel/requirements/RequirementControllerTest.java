@@ -1,5 +1,6 @@
 package com.rreganjr.requel.requirements;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rreganjr.requel.assistant.ai.IdeaGenerationService;
 import com.rreganjr.requel.gateway.CommandGateway;
 import com.rreganjr.requel.gateway.GatewayException;
@@ -30,9 +31,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.server.ResponseStatusException;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class RequirementControllerTest {
     private final ProjectRepository projects = mock(ProjectRepository.class);
@@ -354,6 +358,51 @@ class RequirementControllerTest {
         assertEquals(Idea.Status.COMPLETE, idea.getStatus());
         assertThrows(IllegalStateException.class, () -> controller.reviewBreakdown("alpha", 8, valid));
         verify(em).persist(any(CommandAuditLog.class));
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "NULL", value = {
+        "NULL, NULL, 0, 400, 'Choose Keep, Reject, or Revise for EXPORT-CSV.'",
+        "REVISE, '   ', 0, 400, Enter a revised shall statement for EXPORT-CSV before submitting.",
+        "REVISE, New wording, 1, 409, EXPORT-CSV has changed. Review the latest wording before trying again."
+    })
+    void breakdownErrorNamesTheProposalAndACorrectedSubmissionRecordsOneRevision(
+            BreakdownAction action, String text, long version, int statusCode, String message) throws Exception {
+        var controller = controller(true);
+        when(user.getWorkflowRole()).thenReturn(WorkflowRole.PRODUCT_MANAGER);
+        var idea = ideaInProject(null, Status.DRAFT, Status.DRAFT);
+        idea.setStatus(Idea.Status.BREAKDOWN_REVIEW);
+        var revised = idea.getDerivedRequirementsInternal().stream().filter(r -> r.getId() == 71L).findFirst().orElseThrow();
+        revised.setRequirementCode("EXPORT-CSV");
+        var reject = new RequirementController.Decision(70L, BreakdownAction.REJECT, null, "Out of scope", 0L);
+        var invalid = new RequirementController.Decision(71L, action, text, "Specify CSV", version);
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        var json = new ObjectMapper();
+        String url = "/api/requirements/ideas/8/breakdown-review?projectName=alpha";
+
+        mvc.perform(post(url).contentType("application/json")
+                .content(json.writeValueAsString(new RequirementController.BreakdownReview(List.of(reject, invalid)))))
+            .andExpect(status().is(statusCode)).andExpect(jsonPath("$.message").value(message));
+        assertEquals(Idea.Status.BREAKDOWN_REVIEW, idea.getStatus());
+        for (var draft : idea.getDerivedRequirementsInternal()) {
+            assertEquals(Status.DRAFT, draft.getStatus());
+            assertNull(draft.getBreakdownAction());
+            assertEquals(1, draft.getShallTextRevisions().size());
+        }
+        verify(em, never()).persist(any());
+        verify(em, never()).flush();
+
+        var corrected = new RequirementController.Decision(71L, BreakdownAction.REVISE,
+            "The system shall export CSV.", "Specify CSV", 0L);
+        mvc.perform(post(url).contentType("application/json")
+                .content(json.writeValueAsString(new RequirementController.BreakdownReview(List.of(reject, corrected)))))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("COMPLETE"));
+        assertEquals(2, revised.getShallTextRevisions().size());
+        var revision = revised.getShallTextRevisions().get(1);
+        assertEquals(corrected.revisedText(), revision.getShallText());
+        assertEquals("pm", revision.getRevisedBy());
+        assertEquals(WorkflowRole.PRODUCT_MANAGER.getDisplayName(), revision.getRevisedByRole());
+        assertEquals(corrected.feedback(), revision.getRationale());
     }
 
     private IdeaImpl ideaInProject(String generationId, Status... requirementStatuses) {

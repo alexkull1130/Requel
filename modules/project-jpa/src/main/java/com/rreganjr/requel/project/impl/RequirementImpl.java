@@ -107,19 +107,30 @@ public class RequirementImpl implements Requirement {
     /** The product manager's decision about a generated draft. */
     public enum BreakdownAction { KEEP, REJECT, REVISE }
 
-    /** Record a decision while preserving this requirement's link to its source idea. */
-    public void reviewBreakdown(BreakdownAction action, String revisedText, String feedback) {
+    /**
+     * Record a decision while preserving this requirement's link to its source idea.
+     * When the decision is REVISE, the previous shall text is archived as a numbered
+     * revision with the product manager's username, role, and feedback as the rationale.
+     *
+     * @param action      the breakdown decision; required
+     * @param revisedText the new shall statement when action is REVISE; required for REVISE
+     * @param feedback    the PM's feedback; stored as the revision rationale on REVISE
+     * @param username    the product manager making the decision; required for REVISE
+     * @param role        the product manager's role; recorded for audit on REVISE
+     */
+    public void reviewBreakdown(BreakdownAction action, String revisedText, String feedback,
+            String username, String role) {
         if (status != Status.DRAFT) throw new IllegalStateException("Only drafts can be reviewed in a breakdown.");
         if (action == null) throw new IllegalArgumentException("A breakdown decision is required.");
         switch (action) {
-            case REVISE -> revise(revisedText);
+            case REVISE -> saveShallTextVersion(revisedText, username, role, feedback);
             case REJECT -> status = Status.REJECTED;
             case KEEP -> { /* Keep the original draft. */ }
         }
         breakdownAction = action;
         breakdownFeedback = feedback == null || feedback.isBlank() ? null : feedback.strip();
         touch();
-        log.info("Requirement {} breakdown reviewed (action={})", id, action);
+        log.info("Requirement {} breakdown reviewed (action={}, reviewer={})", id, action, username);
     }
     public BreakdownAction getBreakdownAction() { return breakdownAction; }
     public String getBreakdownFeedback() { return breakdownFeedback; }
